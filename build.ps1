@@ -15,7 +15,7 @@ $dotnet = Split-Path (Get-Command dotnet).Source; $rt = Join-Path $app 'runtime'
 $v = (Get-ChildItem (Join-Path $dotnet 'shared\Microsoft.WindowsDesktop.App') -Directory -Filter '10.*' | Where-Object Name -notmatch '-' | Sort-Object { [version]$_.Name } | Select-Object -Last 1).Name
 foreach ($p in "host\fxr\$v", "shared\Microsoft.NETCore.App\$v", "shared\Microsoft.WindowsDesktop.App\$v") { $to = Join-Path $rt (Split-Path $p); New-Item -ItemType Directory -Force $to | Out-Null; Copy-Item -LiteralPath (Join-Path $dotnet $p) $to -Recurse }
 foreach ($f in 'LICENSE.txt', 'ThirdPartyNotices.txt') { Copy-Item -LiteralPath (Join-Path $dotnet $f) $rt }
-Copy-Item (Join-Path $root 'app\fonts\OFL.txt') (Join-Path $app 'Unbounded-OFL.txt')
+Copy-Item (Join-Path $root 'app\fonts\OFL.txt') (Join-Path $app 'Unbounded-OFL.txt'); Copy-Item (Join-Path $root 'LICENSE') (Join-Path $app 'LICENSE.txt')
 
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'; $wpf = Join-Path (Split-Path $csc) 'WPF'; $info = Join-Path $work 'info.cs'
 "using System.Reflection; [assembly: AssemblyTitle(`"Sakura Clip`")] [assembly: AssemblyProduct(`"Sakura Clip`")] [assembly: AssemblyVersion(`"$version.0`")] [assembly: AssemblyFileVersion(`"$version.0`")]" | Set-Content $info -Encoding UTF8
