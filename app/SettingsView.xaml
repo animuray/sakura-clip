@@ -1,0 +1,61 @@
+<UserControl x:Class="SakuraClip.SettingsView" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:c="clr-namespace:SakuraClip">
+  <UserControl.Resources>
+    <LinearGradientBrush x:Key="TClip" EndPoint="1,1"><GradientStop Color="#5C62F9" /><GradientStop Color="#2B44E7" Offset="1" /></LinearGradientBrush>
+    <LinearGradientBrush x:Key="TQual" EndPoint="1,1"><GradientStop Color="#A855F7" /><GradientStop Color="#6D28D9" Offset="1" /></LinearGradientBrush>
+    <LinearGradientBrush x:Key="TScreen" EndPoint="1,1"><GradientStop Color="#0EA5E9" /><GradientStop Color="#0369A1" Offset="1" /></LinearGradientBrush>
+    <LinearGradientBrush x:Key="TSound" EndPoint="1,1"><GradientStop Color="#10B981" /><GradientStop Color="#047857" Offset="1" /></LinearGradientBrush>
+    <LinearGradientBrush x:Key="TApp" EndPoint="1,1"><GradientStop Color="#F59E0B" /><GradientStop Color="#C2410C" Offset="1" /></LinearGradientBrush>
+    <LinearGradientBrush x:Key="TAuto" EndPoint="1,1"><GradientStop Color="#EC4899" /><GradientStop Color="#9D174D" Offset="1" /></LinearGradientBrush>
+    <Style x:Key="Sec" TargetType="StackPanel"><Setter Property="Visibility" Value="Collapsed" /></Style>
+    <Style x:Key="SecNote" TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource Muted}" /><Setter Property="FontSize" Value="13.5" /><Setter Property="Margin" Value="2,0,0,16" /></Style>
+  </UserControl.Resources>
+  <Grid>
+    <Grid.ColumnDefinitions><ColumnDefinition x:Name="NavCol" Width="232" /><ColumnDefinition x:Name="NavGap" Width="22" /><ColumnDefinition /></Grid.ColumnDefinitions>
+    <Border CornerRadius="18" Background="{StaticResource Card}" BorderBrush="{StaticResource Line}" BorderThickness="1" Padding="10" VerticalAlignment="Top" Margin="0,0,0,20"><ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False"><StackPanel x:Name="Nav" /></ScrollViewer></Border>
+    <DockPanel Grid.Column="2">
+      <TextBlock x:Name="SecTitle" DockPanel.Dock="Top" FontFamily="{StaticResource Brand}" FontWeight="Bold" FontSize="25" Foreground="{StaticResource Strong}" Margin="0,0,0,4" />
+      <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto" Focusable="False"><Grid Margin="0,4,18,30"><Grid.ColumnDefinitions><ColumnDefinition MaxWidth="940" /><ColumnDefinition Width="0.001*" /></Grid.ColumnDefinitions>
+        <StackPanel x:Name="SClip" Style="{StaticResource Sec}" Tag="Клипы" c:Look.Icon="{StaticResource IFilm}"><TextBlock Style="{StaticResource SecNote}" Text="Сколько сохранять, какими клавишами и куда." /><c:Tiles>
+          <c:SettingCard Title="Длина клипа" Note="Сколько последних минут сохранять" Icon="{StaticResource IClock}" Tint="{StaticResource TClip}"><ComboBox x:Name="Length" /></c:SettingCard>
+          <c:SettingCard x:Name="FolderRow" Title="Папка с записями" Icon="{StaticResource IFolder}" Tint="{StaticResource TClip}"><Button Content="Выбрать папку" Click="Folder_Click" Height="36" Padding="14,0" /></c:SettingCard>
+          <c:SettingCard Title="Клавиша клипа" Note="Нажми на кнопку и выбери новую" Icon="{StaticResource IKeys}" Tint="{StaticResource TClip}"><Button x:Name="ClipKey" Click="Key_Click" Height="36" Padding="14,0" /></c:SettingCard>
+          <c:SettingCard Title="Клавиша скриншота" Note="Нажми на кнопку и выбери новую" Icon="{StaticResource ICamera}" Tint="{StaticResource TClip}"><Button x:Name="ShotKey" Click="Key_Click" Height="36" Padding="14,0" /></c:SettingCard>
+        </c:Tiles></StackPanel>
+        <StackPanel x:Name="SAuto" Style="{StaticResource Sec}" Tag="Автоклипы" c:Look.Icon="{StaticResource IZap}"><TextBlock Style="{StaticResource SecNote}" TextWrapping="Wrap" Text="Лучшие моменты сохраняются сами. Они же отмечаются на дорожке клипа, даже если сохранил его ты." /><c:Tiles>
+          <c:SettingCard Title="Сохранять моменты автоматически" Note="Общий выключатель для всего, что ниже" Side="True" Icon="{StaticResource IZap}" Tint="{StaticResource TAuto}"><CheckBox x:Name="AutoOn" /></c:SettingCard>
+          <c:SettingCard Title="Длина автоклипа" Note="Заканчивается через 8 секунд после момента" Icon="{StaticResource IClock}" Tint="{StaticResource TAuto}"><ComboBox x:Name="AutoLen" /></c:SettingCard>
+          <c:SettingCard Wide="True" Title="Valorant" Note="Убийства узнаются по значку на записываемой картинке, в саму игру программа не вмешивается. Если выключить, на дорожке клипа не будет и отметок." Icon="{StaticResource ISkull}" Tint="{StaticResource TAuto}"><StackPanel><CheckBox x:Name="ValOn" Margin="0,0,0,14" /><WrapPanel x:Name="ValPicks" /></StackPanel></c:SettingCard>
+          <c:SettingCard x:Name="DotaCard" Wide="True" Title="Dota 2" Icon="{StaticResource ISkull}" Tint="{StaticResource TAuto}"><StackPanel><CheckBox x:Name="DotaOn" Margin="0,0,0,14" /><WrapPanel x:Name="DotaPicks" /></StackPanel></c:SettingCard>
+          <c:SettingCard Wide="True" Title="Достижения Steam" Note="Работает в любой игре Steam, где есть достижения. Редкость Steam знает сам, интернет не нужен." Icon="{StaticResource ITrophy}" Tint="{StaticResource TAuto}"><StackPanel><CheckBox x:Name="AchOn" Margin="0,0,0,14" /><ComboBox x:Name="AchRate" /></StackPanel></c:SettingCard>
+        </c:Tiles></StackPanel>
+        <StackPanel x:Name="SQual" Style="{StaticResource Sec}" Tag="Качество" c:Look.Icon="{StaticResource IGauge}"><TextBlock x:Name="SizeNote" Style="{StaticResource SecNote}" TextWrapping="Wrap" /><c:Tiles>
+          <c:SettingCard x:Name="ResRow" Title="Разрешение" Icon="{StaticResource IFull}" Tint="{StaticResource TQual}"><ComboBox x:Name="Res" /></c:SettingCard>
+          <c:SettingCard Title="Кадров в секунду" Note="Больше кадров, плавнее движение" Icon="{StaticResource IZap}" Tint="{StaticResource TQual}"><ComboBox x:Name="Fps" /></c:SettingCard>
+          <c:SettingCard Title="Битрейт" Note="Выше битрейт, чётче картинка и больше файл" Icon="{StaticResource IGauge}" Tint="{StaticResource TQual}"><ComboBox x:Name="Bitrate" /></c:SettingCard>
+          <c:SettingCard Title="Кодек" Note="H.265 сжимает лучше, H.264 открывается везде" Icon="{StaticResource IBox}" Tint="{StaticResource TQual}"><ComboBox x:Name="Codec" /></c:SettingCard>
+        </c:Tiles></StackPanel>
+        <StackPanel x:Name="SScreen" Style="{StaticResource Sec}" Tag="Экран и игры" c:Look.Icon="{StaticResource IMonitor}"><TextBlock Style="{StaticResource SecNote}" Text="Можно писать весь экран без перерыва или только окно игры." /><c:Tiles>
+          <c:SettingCard Title="Записывать весь экран" Note="Всё, что на нём происходит, даже если игру свернуть. Выключишь, и будет записываться только окно игры" Side="True" Icon="{StaticResource IMonitor}" Tint="{StaticResource TScreen}"><CheckBox x:Name="Desktop" /></c:SettingCard>
+          <c:SettingCard Title="Курсор мыши" Note="Показывать его в записи" Side="True" Icon="{StaticResource ICursor}" Tint="{StaticResource TScreen}"><CheckBox x:Name="Cursor_" /></c:SettingCard>
+          <c:SettingCard Wide="True" Title="Какой экран записывать" Note="Нажми на нужный. Картинка живая: так выглядит экран прямо сейчас." Icon="{StaticResource IFull}" Tint="{StaticResource TScreen}"><WrapPanel x:Name="Monitors" /></c:SettingCard>
+          <c:SettingCard Wide="True" Title="Мои игры" Note="Игры из Steam, Riot, Epic, Xbox и других магазинов находятся сами. Остальные добавь вручную." Icon="{StaticResource IPad}" Tint="{StaticResource TScreen}"><StackPanel><StackPanel x:Name="GameList" /><Button x:Name="AddGame" Content="Добавить игру" Click="AddGame_Click" Height="36" Padding="14,0" HorizontalAlignment="Left" /></StackPanel></c:SettingCard>
+        </c:Tiles></StackPanel>
+        <StackPanel x:Name="SSound" Style="{StaticResource Sec}" Tag="Звук" c:Look.Icon="{StaticResource IVolume}"><TextBlock Style="{StaticResource SecNote}" TextWrapping="Wrap" Text="Что слышно в клипе сразу. С отдельными дорожками это можно поменять и потом, прямо в просмотре." /><c:Tiles>
+          <c:SettingCard Title="Звук игры и компьютера" Side="True" Icon="{StaticResource IVolume}" Tint="{StaticResource TSound}"><CheckBox x:Name="Sys" /></c:SettingCard>
+          <c:SettingCard Title="Микрофон" Side="True" Icon="{StaticResource IMic}" Tint="{StaticResource TSound}"><CheckBox x:Name="Mic" /></c:SettingCard>
+          <c:SettingCard Title="Discord в игровом клипе" Note="Голоса друзей из звонка" Side="True" Icon="{StaticResource IChat}" Tint="{StaticResource TSound}"><CheckBox x:Name="MixD" /></c:SettingCard>
+          <c:SettingCard Title="Музыка и остальное в игровом клипе" Note="Плеер, браузер и другие программы" Side="True" Icon="{StaticResource IMusic}" Tint="{StaticResource TSound}"><CheckBox x:Name="MixO" /></c:SettingCard>
+          <c:SettingCard Wide="True" Title="Отдельные дорожки" Note="Игра, Discord, музыка и микрофон пишутся ещё и по отдельности. В готовом клипе любой звук можно выключить и сохранить без него." Side="True" Icon="{StaticResource ILayers}" Tint="{StaticResource TSound}"><CheckBox x:Name="Split" /></c:SettingCard>
+          <c:SettingCard x:Name="SysVolRow" Title="Громкость игры и компьютера" Icon="{StaticResource IVolume}" Tint="{StaticResource TSound}"><Slider x:Name="SysVol" Maximum="150" /></c:SettingCard>
+          <c:SettingCard x:Name="MicVolRow" Title="Громкость микрофона" Icon="{StaticResource IMic}" Tint="{StaticResource TSound}"><Slider x:Name="MicVol" Maximum="200" /></c:SettingCard>
+          <c:SettingCard Wide="True" Title="Какой микрофон" Icon="{StaticResource IMic}" Tint="{StaticResource TSound}"><ComboBox x:Name="MicDev" /></c:SettingCard>
+        </c:Tiles></StackPanel>
+        <StackPanel x:Name="SApp" Style="{StaticResource Sec}" Tag="Программа" c:Look.Icon="{StaticResource IApp}"><TextBlock x:Name="AppNote" Style="{StaticResource SecNote}" /><c:Tiles>
+          <c:SettingCard Title="Запускать вместе с Windows" Note="Без окна, сразу возле часов" Side="True" Icon="{StaticResource IPower}" Tint="{StaticResource TApp}"><CheckBox x:Name="Auto" /></c:SettingCard>
+          <c:SettingCard Title="Уведомления" Note="В углу экрана, в запись не попадают" Side="True" Icon="{StaticResource IBell}" Tint="{StaticResource TApp}"><CheckBox x:Name="Notes" /></c:SettingCard>
+          <c:SettingCard Title="Сигнал при сохранении" Note="Короткий тихий звук" Side="True" Icon="{StaticResource IMusic}" Tint="{StaticResource TApp}"><CheckBox x:Name="Snd" /></c:SettingCard>
+        </c:Tiles></StackPanel>
+      </Grid></ScrollViewer>
+    </DockPanel>
+  </Grid>
+</UserControl>
