@@ -19,16 +19,18 @@ public sealed class ClipView : Image
     internal int Frames => serial;
     public ClipView() { Stretch = Stretch.Uniform; RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.HighQuality); }
 
-    public async void Open(string path, bool run)
+    // keep: прошлый кадр остаётся на экране, пока новый файл открывается
+    public async void Open(string path, bool run, bool keep = false)
     {
-        int me = ++gen; Hush(); play = run; pos = 0; wish = -1; told = false; Source = null; bmp = null; serial = -1;
+        int me = ++gen; Hush(); play = run; pos = 0; wish = -1; told = false; if (!keep) Source = null; bmp = null; serial = -1;
         await gate.WaitAsync();
         try
         {
             if (me != gen) return; int hr = 0, a = 0, b = 0; long d = 0; await Task.Run(() => hr = Engine.EngineVideoOpen(path, out a, out b, out d));
             if (me != gen) { Engine.EngineVideoClose(); return; }
             if (hr < 0) { Failed?.Invoke($"0x{hr:X8}"); return; }
-            w = a; h = b; Length = d / 1e7; ready = true; Fit(); if (wish >= 0) Engine.EngineVideoSeek(wish); Engine.EngineVideoPlay(play ? 1 : 0); CompositionTarget.Rendering += Draw; Opened?.Invoke();
+            w = a; h = b; Length = d / 1e7; ready = true; Fit(); if (wish > 0 && Engine.EngineVideoState(out _, out _, out int n0, out _, out _) == 0) serial = n0;   // самый первый кадр файла не нужен, если смотрим не с начала
+            if (wish >= 0) Engine.EngineVideoSeek(wish); Engine.EngineVideoPlay(play ? 1 : 0); CompositionTarget.Rendering += Draw; Opened?.Invoke();
         }
         finally { gate.Release(); }
     }

@@ -20,6 +20,7 @@ public sealed class Piece : INotifyPropertyChanged
     public string Path { get; set; } = ""; public string Name { get; set; } = "";
     public bool Image { get; set; } public bool Asset { get; set; }   // картинка; из материалов, а не из клипов
     public double From { get; set; } public double To { get; set; } public double Length { get; set; } public double Volume { get; set; } = 1;
+    public int Lines { get; set; }   // высота картинки в файле, 0 = ещё не узнали
     [JsonIgnore] public double Span => Math.Max(0, To - From);
     [JsonIgnore] public int N { get; set; }
     [JsonIgnore] public bool Chosen { get; set; }
@@ -52,7 +53,7 @@ public sealed class Film
 
 public static class Montage
 {
-    sealed class State { public List<Piece> Pieces { get; set; } = []; public int Height { get; set; } = 1080; public int Mbit { get; set; } = 14; public List<Film> Films { get; set; } = []; public Dictionary<string, AssetInfo> Assets { get; set; } = []; }
+    sealed class State { public List<Piece> Pieces { get; set; } = []; public int Height { get; set; } = 1080; public double PickWidth { get; set; } = 314; public int Mbit { get; set; } = 14; public List<Film> Films { get; set; } = []; public Dictionary<string, AssetInfo> Assets { get; set; } = []; }
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true, Encoder = JavaScriptEncoder.Create(UnicodeRanges.All) };
     static string FilePath => Path.Combine(Settings.DataDir, "montage.json");
     static State? state;
@@ -62,6 +63,7 @@ public static class Montage
     public static List<Piece> Pieces { get => S.Pieces; set => S.Pieces = value; }
     public static int Height { get => S.Height; set => S.Height = value; }
     public static int Mbit { get => S.Mbit; set => S.Mbit = value; }
+    public static double PickWidth { get => S.PickWidth; set => S.PickWidth = value; }
     public const int Fps = 60;
     public static string FilmDir => Path.Combine(App.Current.Settings.Folder, "Компиляция клипов");
     public static string AssetDir => Path.Combine(App.Current.Settings.Folder, "Материалы");
@@ -73,9 +75,12 @@ public static class Montage
     public static string Filter => "Видео и картинки|" + string.Join(";", Vids.Concat(Pics).Select(e => "*" + e));
 
     // Битрейт задан для 1080p; для других размеров столько же на глаз
-    public static int Kbps => (int)(Mbit * 1000 * (Height <= 720 ? 0.55 : Height >= 1440 ? 1.7 : 1));
-    public static long Estimate => (long)(Pieces.Sum(p => p.Span) * (Kbps + 200) * 1000 / 8);
-    public const long TelegramLimit = 2000L << 20;
+    static int Rate(int height, int mbit) => (int)(mbit * 1000 * (height <= 720 ? 0.55 : height >= 1440 ? 1.7 : 1));
+    public static int Kbps => Rate(Height, Mbit);
+    public static long Size(double sec, int height, int mbit) => (long)(sec * (Rate(height, mbit) + 200) * 1000 / 8);
+    public static long Estimate => Size(Pieces.Sum(p => p.Span), Height, Mbit);
+    public const long ChatLimit = 2000L << 20;   // больше не принимают многие мессенджеры
+    public static int Lines(string path) => Engine.EngineProbe(path, IsPic(path) ? 1 : 0, null, out _, out int h, out _, out _) < 0 ? 0 : h;
 
     // ---- материалы: копии лежат в папке с записями, поэтому не пропадут, если удалить исходный файл
     public static List<Asset> Assets()
@@ -90,12 +95,12 @@ public static class Montage
     }
     // Длина файла в секундах или null, если открыть его нечем
     static double? Probe(string path, string? thumb) { if (thumb != null) Directory.CreateDirectory(Path.GetDirectoryName(thumb)!); int hr = Engine.EngineProbe(path, IsPic(path) ? 1 : 0, thumb, out _, out _, out long d, out _); if (hr < 0) { Log.Write($"Файл не подошёл для монтажа: {path}, 0x{hr:X8}"); return null; } return d / 1e7; }
-    public static string? Import(string file)   // ошибка или null
+    public static string? Import(string file, out string? put)   // ошибка или null; put: где теперь лежит копия
     {
-        var name = Path.GetFileName(file); if (!Fits(file)) return $"{name}: такой вид файлов не подходит"; Directory.CreateDirectory(AssetDir); if (Path.GetDirectoryName(Path.GetFullPath(file))!.Equals(Path.GetFullPath(AssetDir), StringComparison.OrdinalIgnoreCase)) return null;
+        put = null; var name = Path.GetFileName(file); if (!Fits(file)) return $"{name}: такой вид файлов не подходит"; Directory.CreateDirectory(AssetDir); if (Path.GetDirectoryName(Path.GetFullPath(file))!.Equals(Path.GetFullPath(AssetDir), StringComparison.OrdinalIgnoreCase)) { put = file; return null; }
         if (Probe(file, null) == null) return $"{name}: Windows не может открыть этот файл"; long size = new FileInfo(file).Length; if (new DriveInfo(Path.GetPathRoot(Path.GetFullPath(AssetDir))!).AvailableFreeSpace < size + 50_000_000) return $"{name}: на диске мало места";
         var to = Recorder.Unique(AssetDir, Path.GetFileNameWithoutExtension(file), Path.GetExtension(file).ToLowerInvariant()); var part = Path.ChangeExtension(to, ".part" + Path.GetExtension(to));
-        try { File.Copy(file, part); File.SetCreationTime(part, DateTime.Now); File.Move(part, to); return null; } catch (Exception e) { try { File.Delete(part); } catch { } Log.Write("Материал не скопирован: " + e.Message); return $"{name}: {e.Message}"; }
+        try { File.Copy(file, part); File.SetCreationTime(part, DateTime.Now); File.Move(part, to); put = to; return null; } catch (Exception e) { try { File.Delete(part); } catch { } Log.Write("Материал не скопирован: " + e.Message); return $"{name}: {e.Message}"; }
     }
 
     // ---- готовые видео
@@ -130,11 +135,11 @@ public static class Montage
                 try
                 {
                     var ps = list.Select(p => new MontagePiece { Path = p.Path, From = (long)(p.From * 1e7), To = (long)(p.To * 1e7), Image = p.Image ? 1 : 0, Gains = Gains(p, clips.FirstOrDefault(c => c.Path.Equals(p.Path, StringComparison.OrdinalIgnoreCase))) }).ToArray();
-                    var cfg = new MontageConfig { Width = (height * 16 / 9 + 1) & ~1, Height = height, Fps = Fps, BitrateKbps = kbps, Codec = 1 }; int hr = Engine.EngineMontage(ps, ps.Length, ref cfg, part, thumb);
+                    var cfg = new MontageConfig { Width = (height * 16 / 9 + 1) & ~1, Height = height, Fps = Fps, BitrateKbps = kbps, Codec = 1 }; int hr = Engine.EngineMontage(ps, ps.Length, ref cfg, part, "");
                     if ((uint)hr == 0x80004004) { Log.Write("Монтаж отменён"); return (null, null); }
                     if (hr < 0) { Engine.EngineMontageState(out _, out _, out int at); Log.Write($"Монтаж не собрался: 0x{hr:X8}, кусок {at + 1}"); return (null, at < list.Count ? $"не получилось на куске {at + 1}, «{list[at].Name}»" : Recorder.Reason(hr)); }
                     bool front = FastStart.Make(part, part2); if (front) File.Delete(part);
-                    var ready = front ? part2 : part; if (Probe(ready, null) is not { } len || Math.Abs(len - want) > 1 + list.Count * 0.02) { Log.Write("Монтаж: длина готового файла не сошлась"); return (null, "готовый файл получился неполным"); }
+                    var ready = front ? part2 : part; if (Probe(ready, thumb) is not { } len || Math.Abs(len - want) > 1 + list.Count * 0.02) { Log.Write("Монтаж: длина готового файла не сошлась"); return (null, "готовый файл получился неполным"); }
                     File.Move(ready, path); var f = new Film { File = Path.GetFileName(path), Date = DateTime.Now, Length = len, Clips = list.Where(p => !p.Asset && clips.Any(c => c.Path.Equals(p.Path, StringComparison.OrdinalIgnoreCase))).Select(p => p.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList() };
                     Log.Write($"Монтаж готов: {path}, кусков {list.Count}, {T(len)}, {Library.Bytes(f.Size)}, собирался {t.Elapsed.TotalSeconds:0} с, оглавление в начале {front}"); return (f, null);
                 }
@@ -147,7 +152,7 @@ public static class Montage
     public static void Add(Film f) { S.Films.Add(f); Save(); }
 }
 
-// Переносит оглавление MP4 в начало файла: так видео в Telegram и в браузере играет сразу, не скачавшись целиком
+// Переносит оглавление MP4 в начало файла: так видео в мессенджере и в браузере играет сразу, не скачавшись целиком
 public static class FastStart
 {
     static long BE(byte[] b, int i) => ((long)b[i] << 24) | ((long)b[i + 1] << 16) | ((long)b[i + 2] << 8) | b[i + 3];

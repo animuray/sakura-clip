@@ -94,8 +94,8 @@ public sealed class SakuraLogo : Viewbox
 // Сетка карточек: столбцы делят всю ширину поровну
 public sealed class CardGrid : Panel
 {
-    const double Min = 290, Gap = 16;
-    static (int, double) Fit(double w) { if (w < Min) return (1, Math.Max(0, w)); int c = Math.Max(1, (int)((w + Gap) / (Min + Gap))); return (c, Math.Max(0, Math.Floor((w - Gap * (c - 1)) / c))); }
+    public double Min { get; set; } = 290; public double Gap { get; set; } = 16;
+    (int, double) Fit(double w) { if (w < Min) return (1, Math.Max(0, w)); int c = Math.Max(1, (int)((w + Gap) / (Min + Gap))); return (c, Math.Max(0, Math.Floor((w - Gap * (c - 1)) / c))); }
     protected override Size MeasureOverride(Size a)
     {
         double w = double.IsInfinity(a.Width) ? 1000 : a.Width; var (c, iw) = Fit(w); double h = 0, row = 0; int i = 0;
