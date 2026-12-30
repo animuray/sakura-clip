@@ -11,7 +11,7 @@ namespace SakuraClip;
 
 public partial class App : Application
 {
-    Mutex? mutex; EventWaitHandle? showEvent; Forms.NotifyIcon? tray; Forms.ToolStripMenuItem? pauseItem;
+    Mutex? mutex; EventWaitHandle? showEvent; Forms.NotifyIcon? tray;
     MainWindow? window; Hotkeys? keys; bool exiting;
     public Settings Settings { get; private set; } = null!;
     public Recorder Recorder { get; private set; } = null!;
@@ -75,7 +75,7 @@ public partial class App : Application
             window.ShowActivated = false; window.WindowStartupLocation = WindowStartupLocation.Manual; window.Left = -6000; if (Environment.GetEnvironmentVariable("SAKURACLIP_SIZE")?.Split('x') is { Length: 2 } sz) { window.Width = int.Parse(sz[0]); window.Height = int.Parse(sz[1]); } window.Show(); window.Refresh();
             var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
             t.Tick += (_, _) => { var r = new System.Windows.Media.Imaging.RenderTargetBitmap((int)window.ActualWidth, (int)window.ActualHeight, 96, 96, System.Windows.Media.PixelFormats.Pbgra32); var bg = new System.Windows.Media.DrawingVisual(); using (var d = bg.RenderOpen()) { d.DrawRectangle(window.Background, null, new Rect(0, 0, window.ActualWidth, window.ActualHeight)); } r.Render(bg); r.Render((System.Windows.Media.Visual)window.Content); var e = new System.Windows.Media.Imaging.PngBitmapEncoder(); e.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(r)); try { using var s = File.Create(shot + ".tmp"); e.Save(s); s.Close(); File.Move(shot + ".tmp", shot, true); } catch { } };
-            if (Environment.GetEnvironmentVariable("SAKURACLIP_OPEN") != null) { var o = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) }; o.Tick += (_, _) => { o.Stop(); window.OpenFirst(); var m = Environment.GetEnvironmentVariable("SAKURACLIP_OPEN"); if (m is "trim" or "drag" or "playtrim") window.StartTrim(); if (m != null && m.StartsWith("set") && int.TryParse(m[3..], out var n)) window.TestSettings(n); if (m == "album") window.TestAlbums(); if (m == "mix") window.TestMix(); if (m == "flip") window.TestFlip(); if (m == "del") window.TestDelete(); if (m == "toast") Toast.Test(); if (m == "seek") window.TestSeek(); if (m == "edit") window.TestEdit(); if (m == "shots") window.TestShots(); if (m == "filter") window.TestFilter(); if (m == "slide") window.TestSlide(); if (m == "warn") window.TestWarn(false); if (m == "warntrim") window.TestWarn(true); if (m != null && m.StartsWith("me-")) window.TestProfile(m[3..]); if (m is "play" or "playtrim") { var z = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; z.Tick += (_, _) => Log.Write("тест: " + window.TestSound()); z.Start(); } if (m == "drag") { var q = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) }; q.Tick += (_, _) => { q.Stop(); window.TestDrag(); }; q.Start(); } }; o.Start(); }
+            if (Environment.GetEnvironmentVariable("SAKURACLIP_OPEN") != null) { var o = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) }; o.Tick += (_, _) => { o.Stop(); window.OpenFirst(); var m = Environment.GetEnvironmentVariable("SAKURACLIP_OPEN"); if (m is "trim" or "drag" or "playtrim") window.StartTrim(); if (m != null && m.StartsWith("set") && int.TryParse(m[3..], out var n)) window.TestSettings(n); if (m == "album") window.TestAlbums(); if (m == "mix") window.TestMix(); if (m == "flip") window.TestFlip(); if (m == "del") window.TestDelete(); if (m == "toast") Toast.Test(); if (m == "seek") window.TestSeek(); if (m == "edit") window.TestEdit(); if (m == "shots") window.TestShots(); if (m == "tray") TestTray(shot); if (m == "filter") window.TestFilter(); if (m == "slide") window.TestSlide(); if (m == "warn") window.TestWarn(false); if (m == "warntrim") window.TestWarn(true); if (m != null && m.StartsWith("me-")) window.TestProfile(m[3..]); if (m is "play" or "playtrim") { var z = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; z.Tick += (_, _) => Log.Write("тест: " + window.TestSound()); z.Start(); } if (m == "drag") { var q = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) }; q.Tick += (_, _) => { q.Stop(); window.TestDrag(); }; q.Start(); } }; o.Start(); }
             t.Start(); return;
         }
         window.Show(); if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
@@ -84,21 +84,31 @@ public partial class App : Application
     void MakeTray()
     {
         using var s = GetResourceStream(new Uri("pack://application:,,,/sakura-clip.ico")).Stream;
-        var menu = new Forms.ContextMenuStrip();
-        menu.Items.Add("Открыть", null, (_, _) => ShowWindow());
-        menu.Items.Add("Сохранить клип", null, (_, _) => Recorder.SaveClip("трей"));
-        menu.Items.Add(new Forms.ToolStripSeparator());
-        pauseItem = new Forms.ToolStripMenuItem("Приостановить запись", null, (_, _) => Recorder.Paused = !Recorder.Paused); menu.Items.Add(pauseItem);
-        menu.Items.Add("Выход", null, (_, _) => Quit());
-        tray = new Forms.NotifyIcon { Icon = new Icon(s, 32, 32), Text = "Sakura Clip", ContextMenuStrip = menu, Visible = true };
-        tray.MouseClick += (_, a) => { if (a.Button == Forms.MouseButtons.Left) ShowWindow(); };
+        tray = new Forms.NotifyIcon { Icon = new Icon(s, 32, 32), Text = "Sakura Clip", Visible = true };
+        tray.MouseClick += (_, a) => { if (a.Button == Forms.MouseButtons.Left) ShowWindow(); else if (a.Button == Forms.MouseButtons.Right) ShowTrayMenu(Recorder.State); };
+    }
+    void ShowTrayMenu(RecorderState st) => TrayMenu.Open(st, Settings, ShowWindow, () => Recorder.SaveClip("трей"), () => Recorder.Paused = !Recorder.Paused, Quit);
+    // Меню на мгновение появляется на экране: вид, место и действия
+    async void TestTray(string shot)
+    {
+        static System.Threading.Tasks.Task Wait(int ms) => System.Threading.Tasks.Task.Delay(ms); static string Name(DependencyObject b) => System.Windows.Automation.AutomationProperties.GetName(b);
+        async System.Threading.Tasks.Task Look(string n, RecorderState st)
+        {
+            ShowTrayMenu(st); await Wait(350); var m = TrayMenu.Now; if (m == null) { Log.Write($"тест: {n}: меню закрылось само"); return; } var v = (FrameworkElement)m.Content;
+            var h = new System.Windows.Interop.WindowInteropHelper(m).Handle; Win32.GetWindowRect(h, out var r); var c = Forms.Cursor.Position; Log.Write($"тест: {n}: место {r.L},{r.T}–{r.R},{r.B}, курсор {c.X},{c.Y}, рабочая область {Forms.Screen.FromPoint(c).WorkingArea}, активно {Win32.GetForegroundWindow() == h}, видно {m.Opacity}, пункты {string.Join(" | ", m.Rows.Select(b => Name(b) + (b.IsEnabled ? "" : " (выкл)")))}");
+            var b = new System.Windows.Media.Imaging.RenderTargetBitmap((int)v.ActualWidth * 2, (int)v.ActualHeight * 2, 192, 192, System.Windows.Media.PixelFormats.Pbgra32); b.Render(v); var e = new System.Windows.Media.Imaging.PngBitmapEncoder(); e.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(b)); using var o = File.Create(shot + "." + n + ".png"); e.Save(o);
+        }
+        void Press(string name) => TrayMenu.Now!.Rows.First(i => Name(i) == name).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        await Look("rec", new(true, false, "FINAL FANTASY VII REMAKE INTERGRADE", true, true, 172, 0, "", null)); for (int k = 0; k < 8; k++) await Look("rep", Recorder.State);
+        await Look("pause", Recorder.State); await Wait(1200); Log.Write($"тест: через секунду открыто {TrayMenu.Now != null}"); Press("Продолжить запись"); await Wait(60); Log.Write($"тест: меню закрыто {TrayMenu.Now == null}, пауза снята {!Recorder.Paused}"); Recorder.Paused = true;
+        await Look("again", Recorder.State); Press("Открыть"); await Wait(60); Log.Write($"тест: после «Открыть» меню закрыто {TrayMenu.Now == null}"); await Look("quit", Recorder.State); Press("Выход");
     }
     void UpdateTray(RecorderState s)
     {
         if (tray == null) return;
         var t = s.Paused ? "Sakura Clip: пауза" : s.Recording ? "Sakura Clip: " + s.Source : "Sakura Clip: ждёт игру";
         if (t.Length > 60) t = t[..60]; if (tray.Text != t) tray.Text = t;
-        pauseItem!.Text = s.Paused ? "Продолжить запись" : "Приостановить запись";
+        TrayMenu.State(s);
     }
     public void Quit()
     {
