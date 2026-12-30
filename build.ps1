@@ -6,7 +6,7 @@ $work = Join-Path ([IO.Path]::GetTempPath()) 'sakura-clip-build'; $app = Join-Pa
 $version = ([xml](Get-Content (Join-Path $root 'app\SakuraClip.csproj') -Raw -Encoding UTF8)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
 
 & cmd.exe /c (Join-Path $root 'engine\build.cmd'); if ($LASTEXITCODE) { throw 'engine build failed' }
-foreach ($d in $dist, $work) { if (Test-Path $d) { Remove-Item -LiteralPath $d -Recurse -Force }; New-Item -ItemType Directory $d | Out-Null }
+foreach ($d in $dist, $work) { New-Item -ItemType Directory -Force $d | Out-Null; Get-ChildItem -LiteralPath $d -Force | Remove-Item -Recurse -Force }
 & dotnet publish (Join-Path $root 'app\SakuraClip.csproj') -c Release --no-self-contained -o $app -v q --nologo; if ($LASTEXITCODE) { throw 'app build failed' }
 Remove-Item (Join-Path $app '*.pdb')
 
