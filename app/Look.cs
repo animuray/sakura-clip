@@ -149,11 +149,15 @@ public sealed class Petals : Canvas
 // Полоса обрезки: две ручки и белая линия текущего места
 public sealed class TrimBar : FrameworkElement
 {
-    const double H = 14; double start, end = 1, pos; int drag;   // 1 = начало, 2 = конец, 3 = линия
+    const double H = 14, E = 9; double start, end = 1, pos; int drag;   // 1 = начало, 2 = конец, 3 = линия; 10, 12, 14… и 11, 13, 15… = левый и правый край вырезанного места
     public double Maximum { get; set; } = 1;
     public double Start { get => start; set { start = value; InvalidateVisual(); } }
     public double End { get => end; set { end = value; InvalidateVisual(); } }
     public double Position { get => pos; set { pos = value; InvalidateVisual(); } }
+    // Вырезанные места: они выпадут из клипа, а края соединятся
+    public List<(double A, double B)> Cuts { get; } = [];
+    public void Redraw() => InvalidateVisual();
+    public event Action<int, bool, double>? CutMoved; public event Action<int>? CutPicked;
     public event Action<bool, double>? Changed; public event Action<double>? Seeked; public event Action? Grabbed;
     double Span => Math.Max(1, ActualWidth - 2 * H);
     double X(double t) => H + Span * Math.Clamp(t / Maximum, 0, 1);
@@ -171,6 +175,12 @@ public sealed class TrimBar : FrameworkElement
         for (double t = step; t < Maximum; t += step) { double x = Math.Round(X(t)) + 0.5; d.DrawLine(tick, new(x, h - 15), new(x, h - 6)); }
         d.DrawRectangle(B("AccentSoft"), null, new Rect(a, 5, Math.Max(0, b - a), h - 10));
         var edge = new Pen(B("Accent"), 2); d.DrawLine(edge, new(a, 5), new(b, 5)); d.DrawLine(edge, new(a, h - 5), new(b, h - 5));
+        foreach (var (ca, cb) in Cuts)
+        {
+            double x0 = X(ca), x1 = X(cb); var r = new Rect(x0, 5, Math.Max(2, x1 - x0), h - 10); d.DrawRectangle(Away, null, r); d.PushClip(new RectangleGeometry(r)); for (double q = x0 - h; q < x1; q += 9) d.DrawLine(Stripe, new(q, h - 5), new(q + h - 10, 5)); d.Pop();
+            foreach (var (x, left) in new[] { (x0, true), (x1, false) }) { var k = new Rect(left ? x - E / 2 : x - E / 2, 3, E, h - 6); d.DrawRoundedRectangle(Red, null, k, 3.5, 3.5); d.DrawRoundedRectangle(Brushes.White, null, new Rect(k.X + E / 2 - 0.75, h / 2 - 6, 1.5, 12), 0.75, 0.75); }
+            if (x1 - x0 > 44) { var c = new Point((x0 + x1) / 2, h / 2); d.DrawEllipse(Red, null, c, 10, 10); var w = new Pen(Brushes.White, 1.8) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }; d.DrawLine(w, new(c.X - 3.5, c.Y - 3.5), new(c.X + 3.5, c.Y + 3.5)); d.DrawLine(w, new(c.X - 3.5, c.Y + 3.5), new(c.X + 3.5, c.Y - 3.5)); }
+        }
         double p = X(pos); d.DrawRoundedRectangle(B("Strong"), null, new Rect(p - 1.25, 1, 2.5, h - 2), 1, 1);
         foreach (var (x, left) in new[] { (a, true), (b, false) })
         {
@@ -178,15 +188,21 @@ public sealed class TrimBar : FrameworkElement
             d.DrawRoundedRectangle(Brushes.White, null, new Rect(r.X + H / 2 - 1, h / 2 - 7, 2, 14), 1, 1);
         }
     }
-    int Hit(double x) { double a = X(start) - H / 2, b = X(end) + H / 2; double da = Math.Abs(x - a), db = Math.Abs(x - b); return Math.Min(da, db) > 13 ? 3 : da < db ? 1 : 2; }
+    static readonly Brush Red = Frozen(0xFF, 0xEF, 0x44, 0x44), Away = Frozen(0xD9, 0x2A, 0x10, 0x18); static readonly Pen Stripe = FrozenPen();
+    static Brush Frozen(byte a, byte r, byte g, byte b) { var q = new SolidColorBrush(Color.FromArgb(a, r, g, b)); q.Freeze(); return q; }
+    static Pen FrozenPen() { var q = new Pen(Frozen(0x66, 0xEF, 0x44, 0x44), 2); q.Freeze(); return q; }
+    // Крестик в середине вырезанного места возвращает его
+    int Cross(double x) => Cuts.FindIndex(c => X(c.B) - X(c.A) > 44 && Math.Abs(x - (X(c.A) + X(c.B)) / 2) < 11);
+    int Hit(double x) { int best = -1; double near = 9; for (int i = 0; i < Cuts.Count; i++) for (int s = 0; s < 2; s++) { double q = Math.Abs(x - X(s == 0 ? Cuts[i].A : Cuts[i].B)); if (q < near) { near = q; best = 10 + i * 2 + s; } } return best >= 0 ? best : Ends(x); }
+    int Ends(double x) { double a = X(start) - H / 2, b = X(end) + H / 2; double da = Math.Abs(x - a), db = Math.Abs(x - b); return Math.Min(da, db) > 13 ? 3 : da < db ? 1 : 2; }
     protected override void OnMouseLeftButtonDown(System.Windows.Input.MouseButtonEventArgs e) { CaptureMouse(); Down(e.GetPosition(this).X); e.Handled = true; }
-    void Down(double x) { drag = Hit(x); Grabbed?.Invoke(); if (drag == 3) Move(x); }
+    void Down(double x) { if (Cross(x) is >= 0 and var c && Hit(x) < 10) { drag = 0; CutPicked?.Invoke(c); return; } drag = Hit(x); Grabbed?.Invoke(); if (drag == 3) Move(x); }
     // Для проверки: то же самое, что перетаскивание мышью от одной секунды до другой
-    internal void Drag(int handle, double to) { Down(handle == 1 ? X(start) - H / 2 : handle == 2 ? X(end) + H / 2 : X(to)); Move(X(to) + (handle == 1 ? -H / 2 : handle == 2 ? H / 2 : 0)); drag = 0; }
-    protected override void OnMouseMove(System.Windows.Input.MouseEventArgs e) { double x = e.GetPosition(this).X; if (drag == 0) Cursor = Hit(x) == 3 ? System.Windows.Input.Cursors.Hand : System.Windows.Input.Cursors.SizeWE; else Move(x); }
+    internal void Drag(int handle, double to) { if (handle >= 10) { var c = Cuts[(handle - 10) / 2]; Down(X(handle % 2 == 0 ? c.A : c.B)); Move(X(to)); drag = 0; return; } Down(handle == 1 ? X(start) - H / 2 : handle == 2 ? X(end) + H / 2 : X(to)); if (drag != 0) Move(X(to) + (handle == 1 ? -H / 2 : handle == 2 ? H / 2 : 0)); drag = 0; }
+    protected override void OnMouseMove(System.Windows.Input.MouseEventArgs e) { double x = e.GetPosition(this).X; if (drag == 0) Cursor = Hit(x) == 3 || Cross(x) >= 0 && Hit(x) < 10 ? System.Windows.Input.Cursors.Hand : System.Windows.Input.Cursors.SizeWE; else Move(x); }
     protected override void OnMouseLeftButtonUp(System.Windows.Input.MouseButtonEventArgs e) { drag = 0; ReleaseMouseCapture(); e.Handled = true; }
     protected override void OnLostMouseCapture(System.Windows.Input.MouseEventArgs e) => drag = 0;
-    void Move(double x) { if (drag == 3) { Position = At(x); Seeked?.Invoke(pos); } else Changed?.Invoke(drag == 1, At(drag == 1 ? x + H / 2 : x - H / 2)); }
+    void Move(double x) { if (drag == 3) { Position = At(x); Seeked?.Invoke(pos); } else if (drag >= 10) CutMoved?.Invoke((drag - 10) / 2, drag % 2 == 0, At(x)); else Changed?.Invoke(drag == 1, At(drag == 1 ? x + H / 2 : x - H / 2)); }
 }
 
 // Ручка микшера: вертикальная громкость 0–150%, живой уровень, значок внизу выключает звук

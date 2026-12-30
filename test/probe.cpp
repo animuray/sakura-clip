@@ -204,6 +204,12 @@ int Pcm(const wchar_t* path, const wchar_t* out, int which) {
     FILE* f; _wfopen_s(&f, out, L"wb"); fwrite(x.data(), 2, x.size(), f); fclose(f); return 0;
 }
 
+// Сжатые кадры видео в порядке записи: время показа, время раскодирования, опорный ли
+int Packets(const wchar_t* path) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED); check_hresult(MFStartup(MF_VERSION)); com_ptr<IMFSourceReader> r; check_hresult(MFCreateSourceReaderFromURL(path, nullptr, r.put())); const DWORD v = (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM; check_hresult(r->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE)); check_hresult(r->SetStreamSelection(v, TRUE));
+    for (;;) { DWORD si, fl; LONGLONG ts; com_ptr<IMFSample> s; check_hresult(r->ReadSample(v, 0, &si, &fl, &ts, s.put())); if (fl & MF_SOURCE_READERF_ENDOFSTREAM) return 0; if (!s) continue; UINT64 d = 0; HRESULT h = s->GetUINT64(MFSampleExtension_DecodeTimestamp, &d); UINT32 k = 0; s->GetUINT32(MFSampleExtension_CleanPoint, &k); printf("%lld %lld %u\n", ts, FAILED(h) ? -1 : (long long)d, k); }
+}
+
 int wmain(int argc, wchar_t** a) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc > 5 && !wcscmp(a[1], L"trim")) {   // probe trim <из> <в> <с, сек> <по, сек> [громкости дорожек: 0,1,0.5] [превью.jpg]
@@ -211,6 +217,7 @@ int wmain(int argc, wchar_t** a) {
         float g[8]{ 1 }; if (argc > 6) { memset(g, 0, sizeof g); int k = 0; for (wchar_t* p = a[6]; *p && k < 8;) { g[k++] = (float)wcstod(p, &p); if (*p == L',') p++; } }
         ULONGLONG t = GetTickCount64(); int32_t hr = f(a[2], a[3], int64_t(_wtof(a[4]) * 1e7), int64_t(_wtof(a[5]) * 1e7), g, 8, argc > 7 ? a[7] : L""); printf("trim hr=0x%08X in %llu ms\n", hr, GetTickCount64() - t); return hr < 0;
     }
+    if (argc > 2 && !wcscmp(a[1], L"packets")) return Packets(a[2]);
     if (argc > 4 && !wcscmp(a[1], L"pcm")) return Pcm(a[2], a[3], _wtoi(a[4]));
     if (argc > 3 && !wcscmp(a[1], L"keys")) return Keys(a[2], a[3]);
     if (argc > 2 && !wcscmp(a[1], L"tone")) return Tone(_wtoi(a[2]), argc > 3 ? _wtoi(a[3]) : 1500);

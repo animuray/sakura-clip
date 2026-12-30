@@ -190,7 +190,7 @@ public static class Library
             {
                 if (Encoding.ASCII.GetString(d, Find(a, b, "mdia", "hdlr").First().Item1 + 8, 4) != "vide") continue;
                 int m = Find(a, b, "mdia", "mdhd").First().Item1; double scale = BE(d, m + (d[m] == 0 ? 12 : 20));
-                var ss = Find(a, b, "mdia", "minf", "stbl", "stss").ToList(); if (ss.Count == 0) return [];
+                var ss = Find(a, b, "mdia", "minf", "stbl", "stss").ToList(); if (ss.Count == 0 || BE(d, ss[0].Item1 + 4) == 0) { var h = Find(a, b, "tkhd").First().Item1; return Fragments(p, (int)BE(d, h + (d[h] == 0 ? 12 : 20)), scale); }
                 int s = ss[0].Item1, tt = Find(a, b, "mdia", "minf", "stbl", "stts").First().Item1; var want = Enumerable.Range(0, (int)BE(d, s + 4)).Select(i => BE(d, s + 8 + 4 * i) - 1).ToArray();
                 var r = new List<double>(); long sample = 0, time = 0; int k = 0;
                 for (int i = 0, n = (int)BE(d, tt + 4); i < n && k < want.Length; i++)
@@ -204,6 +204,34 @@ public static class Library
         }
         catch (Exception e) { Log.Write("Опорные кадры не прочитаны: " + e.Message); }
         return [];
+    }
+    // Записи OBS бывают из отдельных кусков: каждый начинается с опорного кадра, а время записано в его заголовке
+    static double[] Fragments(string p, int track, double scale)
+    {
+        using var f = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096); var h = new byte[16]; long o = 0; var r = new List<double>();
+        while (o + 16 <= f.Length)
+        {
+            f.Position = o; f.ReadExactly(h); long n = BE(h, 0); int hd = 8; if (n == 1) { n = (BE(h, 8) << 32) | BE(h, 12); hd = 16; } if (n < 8) break;
+            if (Encoding.ASCII.GetString(h, 4, 4) == "moof" && n < 50_000_000)
+            {
+                var d = new byte[n - hd]; f.Position = o + hd; f.ReadExactly(d);
+                for (int a = 0; a + 8 <= d.Length;)
+                {
+                    int k = (int)BE(d, a); if (k < 8) break; if (Encoding.ASCII.GetString(d, a + 4, 4) != "traf") { a += k; continue; } bool mine = false; long at = -1, shift = 0; bool seen = false;
+                    for (int b = a + 8; b + 8 <= a + k;)
+                    {
+                        int q = (int)BE(d, b); if (q < 8) break; var t = Encoding.ASCII.GetString(d, b + 4, 4); int x = b + 8;
+                        if (t == "tfhd") mine = BE(d, x + 4) == track; else if (t == "tfdt") at = d[x] == 0 ? BE(d, x + 4) : (BE(d, x + 4) << 32) | BE(d, x + 8);
+                        else if (t == "trun" && !seen && BE(d, x + 4) > 0) { seen = true; int fl = (int)BE(d, x) & 0xFFFFFF, y = x + 8 + ((fl & 1) != 0 ? 4 : 0) + ((fl & 4) != 0 ? 4 : 0) + ((fl & 0x100) != 0 ? 4 : 0) + ((fl & 0x200) != 0 ? 4 : 0) + ((fl & 0x400) != 0 ? 4 : 0); if ((fl & 0x800) != 0) shift = (int)BE(d, y); }
+                        b += q;
+                    }
+                    if (mine && at >= 0) r.Add((at + shift) / scale); a += k;
+                }
+            }
+            o += n;
+        }
+        if (r.Count > 0 && r[0] is > 0 and < 0.2) { double z = r[0]; for (int i = 0; i < r.Count; i++) r[i] -= z; }   // запись начинается с нуля
+        return [.. r];
     }
     public static ImageSource? Thumb(string p, int width = 440)
     {

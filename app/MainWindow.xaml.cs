@@ -31,7 +31,7 @@ public partial class MainWindow : Window
         MontView.Ask = (t, x, ok, go) => Ask(t, x, null, ok, null, _ => go()); MontView.DeleteClips = Delete; MontView.Loud = () => Volume.Value; MontView.Changed += MontCount;
         MeView.Crop = Crop; MeView.Changed += Me; MeView.ShowAll += () => Home_Click(this, new()); MeView.Play += (i, list) => { view = list; Library.GroupByDay(view); OpenItem(i); }; Me();
         SliderDrag.Started += Grab; SliderDrag.Ended += LetGo; System.ComponentModel.DependencyPropertyDescriptor.FromProperty(Popup.IsOpenProperty, typeof(Popup)).AddValueChanged(DatePop, (_, _) => { if (!DatePop.IsOpen) dateShut = DateTime.UtcNow; });
-        Bar.Changed += TrimMoved; Bar.Seeked += t => { Jump(t); resume = false; }; Bar.Grabbed += () => { if (playing) Toggle(); };
+        Bar.Changed += TrimMoved; Bar.Seeked += t => { Jump(t); resume = false; }; Bar.Grabbed += () => { if (playing) Toggle(); }; Bar.CutMoved += CutMoved; Bar.CutPicked += CutBack;
         clock.Tick += (_, _) => Tick(); Video.Opened += () => Seek.Maximum = Math.Max(1, Video.Length); Video.Ended += () => { Video.Pause(); Playing(false); resume = true; };
         Video.Failed += m => { Log.Write("Видео не открылось: " + m); clock.Stop(); Controls.Visibility = Visibility.Collapsed; PlayFail.Visibility = Visibility.Visible; };
         Activated += (_, _) => Petals.Run(true); Deactivated += (_, _) => { Petals.Run(false); SetView.EndPick(); };
@@ -320,7 +320,7 @@ public partial class MainWindow : Window
         MixWarnText.Text = TrimWarnText.Text = text; MixWarn.Visibility = on ? Visibility.Visible : Visibility.Hidden; TrimWarn.Visibility = on && trimming && !mixer ? Visibility.Visible : Visibility.Collapsed;
     }
     void Jump(double sec) => Video.Position = sec;
-    async void SaveMix_Click(object o, RoutedEventArgs e) { if (open is { } i) await SavePiece(i, 0, double.MaxValue, " звук"); }
+    async void SaveMix_Click(object o, RoutedEventArgs e) { if (open is { } i) await SavePiece(i, [(0, double.MaxValue)], " звук"); }
 
     // ---- просмотр
     void OpenItem(MediaItem i)
@@ -411,6 +411,21 @@ public partial class MainWindow : Window
         Log.Write("тест: открыл: " + Now()); if (trim) { StartTrim(); await Task.Delay(800); } Mix_Click(this, new()); await Task.Delay(300); Log.Write("тест: микшер: " + Now()); tracks[0].Fader.Value = .5; TracksChanged(); await Task.Delay(200); Log.Write("тест: тише: " + Now()); tracks[^1].Fader.Toggle(); await Task.Delay(200); Log.Write("тест: выключил: " + Now());
         MixReset_Click(this, new()); await Task.Delay(200); Log.Write("тест: вернул: " + Now()); tracks[0].Fader.Toggle(); await Task.Delay(1500); Next(1); await Task.Delay(2500); Log.Write("тест: следующий клип: " + Now()); if (trim) { Mix_Click(this, new()); await Task.Delay(200); Log.Write("тест: обрезка, микшер закрыт: " + Now()); } else { CloseItem(); OpenItem(view[0]); await Task.Delay(2000); Log.Write("тест: открыл заново: " + Now()); CloseItem(); OpenItem(view.First(i => i.Tracks?.Length > 2)); await Task.Delay(2000); Mix_Click(this, new()); tracks[0].Fader.Toggle(); } Log.Write("тест: готово");
     }
+    // Вырезание середины на копиях клипов
+    public async void TestCut(string shot)
+    {
+        CloseItem(); await Task.Delay(300); void L(string t) => Log.Write("тест: " + t); string Bars() => $"{Tx(Bar.Start)}–{Tx(Bar.End)}, вырезано [{string.Join(", ", Bar.Cuts.Select(c => $"{c.A:0.00}–{c.B:0.00}"))}], «{TrimText.Text}», {TrimNote.Text}, сохранить {TrimSave.IsEnabled}";
+        async Task Snap(string n) { await Task.Delay(700); var v = (FrameworkElement)Content; var r = new System.Windows.Media.Imaging.RenderTargetBitmap((int)ActualWidth, (int)ActualHeight, 96, 96, PixelFormats.Pbgra32); var bg = new DrawingVisual(); using (var d = bg.RenderOpen()) d.DrawRectangle(Background, null, new Rect(0, 0, ActualWidth, ActualHeight)); r.Render(bg); r.Render(v); var e = new System.Windows.Media.Imaging.PngBitmapEncoder(); e.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(r)); using var o = File.Create($"{shot}.{n}.png"); e.Save(o); }
+        int num = 0; foreach (var path in view.Select(i => i.Path).ToList())
+        {
+            var i = view.First(x => x.Path == path); double s0 = i.Ms / 1000.0; OpenItem(i); await Task.Delay(1800); StartTrim(); await Task.Delay(700); L($"=== {i.Heading} {s0:0.0} с, опорных {keys.Length}, шаг {(keys.Length > 2 ? keys[2] - keys[1] : 0):0.00}, дорожки {string.Join(",", i.Tracks ?? [])}, метки {string.Join(" ", i.Marks.Select(m => $"{m.T}:{m.N}"))}");
+            Jump(s0 * .3); await Task.Delay(300); Cut_Click(this, new()); L("вырезал: " + Bars()); Bar.Drag(11, s0 * .3 + 9.3); L("правый край: " + Bars()); Bar.Drag(10, s0 * .3 - 1.2); L("левый край: " + Bars()); Cut_Click(this, new()); L("ещё раз там же: " + TrimNote.Text);
+            Jump(s0 * .75); await Task.Delay(300); Cut_Click(this, new()); L("второе место: " + Bars()); if (num == 0) await Snap("cut"); if (num > 0) { Bar.Drag(3, (Bar.Cuts[^1].A + Bar.Cuts[^1].B) / 2); L("крестик: " + Bars()); if (Bar.Cuts.Count > 1) CutBack(1); } if (num == 1) { Bar.Drag(1, 1); Bar.Drag(2, s0 - 2.4); L("и края: " + Bars()); }
+            var c = Bar.Cuts[0]; Jump(c.A - 1); await Task.Delay(300); Toggle(); var seen = new List<double>(); var t = Stopwatch.StartNew(); while (t.Elapsed.TotalSeconds < 2.5) { await Task.Delay(25); seen.Add(Video.Position); } Toggle(); L($"просмотр: от {seen[0]:0.0} до {seen[^1]:0.0}, внутри вырезанного {seen.Count(x => x > c.A + 0.12 && x < c.B - 0.15)} из {seen.Count}");
+            double want = Kept().Sum(k => k.B - k.A); var date = i.Date; TrimSave_Click(this, new()); while (saving) await Task.Delay(50); await Task.Delay(1500); var x = open!; L($"сохранил: ждал {want:0.0} с, вышло {x.Ms / 1000.0:0.0}, дата та же {x.Date == date}, дорожки {string.Join(",", x.Tracks ?? [])}, метки {string.Join(" ", x.Marks.Select(m => $"{m.T}:{m.N}"))}, играет {playing}, файл {File.Exists(path)}"); CloseItem(); num++; await Task.Delay(300);
+        }
+        L("готово");
+    }
     // Только читает: ничего в чужих папках не меняется
     public async void TestFolders(string shot)
     {
@@ -433,7 +448,7 @@ public partial class MainWindow : Window
     public async void TestMix()
     {
         await Task.Delay(2500); Log.Write("тест: " + TestSound()); foreach (var t in tracks) t.Fader.Value = t.Parts switch { 2 => 0.25, 4 => 1.5, _ => 0.8 }; TracksChanged(); await Task.Delay(2500); Log.Write("тест: " + TestSound());
-        tracks[0].Fader.Toggle(); Log.Write($"тест: значок {tracks[0].Fader.Value:0%}"); tracks[0].Fader.Toggle(); Log.Write($"тест: ещё раз {tracks[0].Fader.Value:0%}"); await Task.Delay(1500); if (open is { } i) await SavePiece(i, 0, double.MaxValue, " звук");
+        tracks[0].Fader.Toggle(); Log.Write($"тест: значок {tracks[0].Fader.Value:0%}"); tracks[0].Fader.Toggle(); Log.Write($"тест: ещё раз {tracks[0].Fader.Value:0%}"); await Task.Delay(1500); if (open is { } i) await SavePiece(i, [(0, double.MaxValue)], " звук");
         await Task.Delay(1500); CloseItem(); await Task.Delay(500); void Click(UIElement on) { on.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = PreviewMouseUpEvent, Source = on }); }
         Cards.SelectedIndex = 0; Log.Write($"тест: выделено {Cards.SelectedItems.Count}"); Click(PageTitle); await Task.Delay(300); Log.Write($"тест: щелчок мимо, выделено {Cards.SelectedItems.Count}"); OpenItem(all[0]); CloseItem(); Log.Write($"тест: после просмотра выделено {Cards.SelectedItems.Count}");
     }
@@ -454,7 +469,7 @@ public partial class MainWindow : Window
     void Tick()
     {
         if (open == null) return; bool hand = SliderDrag.Held(Seek); double p = hand ? Seek.Value : Video.Position; Meters();
-        seeking = true; if (!hand) Seek.Value = p; seeking = false; PTime.Text = $"{T(p)} / {T(Seek.Maximum)}"; if (!trimming) return; if (playing && p >= Bar.End) { Video.Pause(); Playing(false); p = Bar.End; } Bar.Position = p;
+        seeking = true; if (!hand) Seek.Value = p; seeking = false; PTime.Text = $"{T(p)} / {T(Seek.Maximum)}"; if (!trimming) return; foreach (var c in Bar.Cuts) if (playing && p >= c.A - 0.01 && p < c.B - 0.12) { Jump(c.B); p = c.B; } if (playing && p >= Bar.End) { Video.Pause(); Playing(false); p = Bar.End; } Bar.Position = p;
     }
     // Живые уровни на ручках микшера
     void Meters() { if (!Multi || MixerBox.Visibility != Visibility.Visible) return; Engine.EnginePlayerLevels(levels, 8); foreach (var t in tracks) t.Fader.Level = levels[t.Index] * t.Fader.Value; }
@@ -485,7 +500,7 @@ public partial class MainWindow : Window
         if (open is not { IsClip: true } i || trimming || PlayFail.Visibility == Visibility.Visible) return;
         var k = await Task.Run(() => Library.Keyframes(i.Path)); if (open != i || trimming) return;
         trimming = true; keys = k; if (playing) Toggle();
-        Bar.Maximum = Seek.Maximum; Bar.Start = 0; Bar.End = Bar.Maximum; Bar.Position = Video.Position;
+        Bar.Maximum = Seek.Maximum; Bar.Cuts.Clear(); Bar.Start = 0; Bar.End = Bar.Maximum; Bar.Position = Video.Position;
         Controls.Visibility = Visibility.Collapsed; TrimPanel.Visibility = Visibility.Visible; PTrim.IsEnabled = false; PrevBtn.Visibility = NextBtn.Visibility = Visibility.Collapsed; SaveMix.Visibility = Visibility.Collapsed; ShowMixer(); TrimLabels(); Warn();
     }
     void EndTrim() { if (!trimming) return; trimming = false; PrevBtn.ClearValue(VisibilityProperty); NextBtn.ClearValue(VisibilityProperty); TrimPanel.Visibility = Visibility.Collapsed; Controls.Visibility = SaveMix.Visibility = Visibility.Visible; PTrim.IsEnabled = true; Warn(); }
@@ -495,24 +510,48 @@ public partial class MainWindow : Window
         const double min = 1;
         if (start) { double a = Snap(Math.Min(t, Bar.End - min)); if (a > Bar.End - min) a = keys.LastOrDefault(k => k <= Bar.End - min); Bar.Start = Math.Max(0, a); t = Bar.Start; }
         else { Bar.End = Math.Min(Bar.Maximum, Math.Max(t, Bar.Start + min)); t = Bar.End; }
-        Jump(t); Bar.Position = t; resume = false; TrimLabels();
+        Bar.Cuts.RemoveAll(c => c.A < Bar.Start + 0.2 || c.B > Bar.End - 0.2); Bar.Redraw(); Jump(t); Bar.Position = t; resume = false; TrimLabels();
     }
+    // ---- вырезать из середины. Правый край встаёт на опорный кадр, поэтому видео соединяется без пережатия
+    void Cut_Click(object o, RoutedEventArgs e)
+    {
+        double p = Video.Position, w = Math.Clamp((Bar.End - Bar.Start) * 0.1, 1, 15), lo = Bar.Start, hi = Bar.End; if (playing) Toggle(); if (Bar.Cuts.Any(c => p > c.A - 0.2 && p < c.B + 0.2)) { TrimNote.Text = "Здесь уже вырезано. Поставь белую линию в другое место"; return; }
+        foreach (var c in Bar.Cuts) { if (c.B <= p) lo = Math.Max(lo, c.B); else hi = Math.Min(hi, c.A); }
+        double a = Math.Clamp(p, lo + 0.3, Math.Max(lo + 0.3, hi - 1)), b = Edge(a, a + w, hi); if (b < 0) { TrimNote.Text = "Здесь слишком мало места. Поставь белую линию левее"; return; }
+        Bar.Cuts.Add((a, b)); Bar.Cuts.Sort(); Bar.Redraw(); TrimLabels();
+    }
+    // Ближайший опорный кадр, на котором может закончиться вырезанное место; -1 = такого нет
+    double Edge(double a, double want, double hi)
+    {
+        if (keys.Length == 0) { double t = Math.Floor(Math.Clamp(want, a + 1, Math.Max(a + 1, hi - 0.3))); return t > a + 0.2 && t < hi - 0.2 ? t : -1; }
+        double best = -1; foreach (var k in keys) if (k > a + 0.2 && k < hi - 0.2 && (best < 0 || Math.Abs(k - want) < Math.Abs(best - want))) best = k; return best;
+    }
+    void CutMoved(int i, bool left, double t)
+    {
+        if (i >= Bar.Cuts.Count) return; var (a, b) = Bar.Cuts[i]; double lo = i > 0 ? Bar.Cuts[i - 1].B : Bar.Start, hi = i < Bar.Cuts.Count - 1 ? Bar.Cuts[i + 1].A : Bar.End;
+        if (left) a = Math.Clamp(t, lo + 0.3, Math.Max(lo + 0.3, b - 0.2)); else if (Edge(a, t, hi) is >= 0 and var k) b = k;
+        Bar.Cuts[i] = (a, b); t = left ? a : b; Jump(t); Bar.Position = t; resume = false; Bar.Redraw(); TrimLabels();
+    }
+    void CutBack(int i) { if (i < Bar.Cuts.Count) { Bar.Cuts.RemoveAt(i); Bar.Redraw(); TrimLabels(); } }
+    // Что останется от клипа
+    List<(double A, double B)> Kept() { var r = new List<(double, double)>(); double a = Bar.Start; foreach (var c in Bar.Cuts) { r.Add((a, c.A)); a = c.B; } r.Add((a, Bar.End)); return r; }
     static string Tx(double s) => $"{(int)s / 60}:{(int)s % 60:00},{(int)(s * 10) % 10}";
     void TrimLabels()
     {
-        double len = Bar.End - Bar.Start; bool all = len >= Bar.Maximum - 0.05;
-        TrimText.Text = $"Отрезок {Tx(len)}"; TrimNote.Text = all ? "Двигай края полосы, чтобы выбрать момент" : $"с {Tx(Bar.Start)} по {Tx(Bar.End)}, примерно {Library.Bytes((long)((open?.Size ?? 0) * len / Math.Max(1, Bar.Maximum)))}";
+        double gone = Bar.Cuts.Sum(c => c.B - c.A), len = Bar.End - Bar.Start - gone; bool all = len >= Bar.Maximum - 0.05;
+        TrimText.Text = gone > 0 ? $"Останется {Tx(len)}" : $"Отрезок {Tx(len)}"; TrimNote.Text = all ? "Двигай края полосы, чтобы выбрать момент" : (gone > 0 ? $"Вырезано {Tx(gone)}, примерно " : $"с {Tx(Bar.Start)} по {Tx(Bar.End)}, примерно ") + $"{Library.Bytes((long)((open?.Size ?? 0) * len / Math.Max(1, Bar.Maximum)))}";
         TrimSave.IsEnabled = !all && !saving;
     }
     void PTrim_Click(object o, RoutedEventArgs e) => StartTrim();
     void TrimCancel_Click(object o, RoutedEventArgs e) => EndTrim();
     void TrimFrom_Click(object o, RoutedEventArgs e) => TrimMoved(true, Video.Position);
     void TrimTo_Click(object o, RoutedEventArgs e) => TrimMoved(false, Video.Position);
-    async void TrimSave_Click(object o, RoutedEventArgs e) { if (open is { } i) await SavePiece(i, Bar.Start, Bar.End, null); }
+    async void TrimSave_Click(object o, RoutedEventArgs e) { if (open is { } i) await SavePiece(i, Kept(), null); }
     // Обрезка меняет сам клип: имя, дата, место в списке, название, избранное и альбомы остаются, прежний файл уходит в корзину.
     // suffix: сохранить рядом новый клип с другим звуком. Видео нигде не пережимается
-    async Task SavePiece(MediaItem i, double a, double b, string? suffix)
+    async Task SavePiece(MediaItem i, List<(double A, double B)> parts, string? suffix)
     {
+        double a = parts[0].A, b = parts[^1].B, left = parts.Sum(p => Math.Min(p.B, i.Ms / 1000.0) - p.A);
         if (saving) return; bool edit = suffix == null, keep = edit && Untouched;   // громкость не трогали: остаются все дорожки, и микшер работает дальше
         var gains = Gains(); int heard = !Multi ? i.Tracks?.FirstOrDefault() ?? 0 : tracks.Where(t => t.Fader.Value > 0.004).Aggregate(0, (p, t) => p | t.Parts); bool whole = b >= i.Ms / 1000.0 - 0.02;
         if (playing) Toggle();
@@ -524,13 +563,13 @@ public partial class MainWindow : Window
             try
             {
                 var dir = Path.GetDirectoryName(i.Path)!; var path = edit ? i.Path : Recorder.Unique(dir, Path.GetFileNameWithoutExtension(i.Path) + suffix, ".mp4"); part = path[..^4] + ".part.mp4";
-                if (new DriveInfo(Path.GetPathRoot(path)!).AvailableFreeSpace < i.Size * (whole ? 1 : (b - a) / Math.Max(1, i.Ms / 1000.0)) * 1.1 + 50_000_000) { fail = "на диске мало места"; return; }
+                if (new DriveInfo(Path.GetPathRoot(path)!).AvailableFreeSpace < i.Size * Math.Clamp(left / Math.Max(1, i.Ms / 1000.0), 0, 1) * 1.1 + 50_000_000) { fail = "на диске мало места"; return; }
                 var thumb = edit ? Library.ThumbPath(path) + ".new" : Library.ThumbPath(path); Directory.CreateDirectory(Path.GetDirectoryName(thumb)!);
-                int hr = Engine.EngineTrim(i.Path, part, (long)(a * 1e7), whole ? long.MaxValue / 2 : (long)(b * 1e7), keep ? null : gains, keep ? -1 : 8, thumb);
+                var cut = parts.SelectMany(p => new[] { (long)(p.A * 1e7), whole && p == parts[^1] ? long.MaxValue / 2 : (long)(p.B * 1e7) }).ToArray(); int hr = Engine.EngineCut(i.Path, part, cut, parts.Count, keep ? null : gains, keep ? -1 : 8, thumb);
                 if (hr < 0) { File.Delete(part); fail = Recorder.Reason(hr); Log.Write($"Клип не сохранён: 0x{hr:X8}"); return; }
                 if (!edit) File.Move(part, path); double from = i.Marks.Count == 0 || keys.Length == 0 && a > 0 ? a : keys.LastOrDefault(k => k <= a + 0.001);
-                var marks = i.Marks.Where(m => m.T >= from && m.T <= b).Select(m => new Mark { T = Math.Round(m.T - from, 2), N = m.N, K = m.K }).ToList();
-                if (edit) { Dispatcher.Invoke(Video.Free).Wait(); Engine.EnginePlayerClose(); Library.Replace(i, part, thumb, keep ? i.Tracks : heard != 0 ? [heard] : null, marks); done = path; Log.Write($"Клип обрезан: {path}, {a:0.0}–{(whole ? "конец" : b.ToString("0.0"))}, дорожки {(keep ? "все" : string.Join(" ", gains.Select(g => g.ToString("0.##"))))}"); return; }
+                var marks = new List<Mark>(); double done0 = 0; for (int k = 0; k < parts.Count; k++) { double p0 = k == 0 ? from : parts[k].A, p1 = parts[k].B; marks.AddRange(i.Marks.Where(m => m.T >= p0 && m.T <= p1).Select(m => new Mark { T = Math.Round(m.T - p0 + done0, 2), N = m.N, K = m.K })); done0 += p1 - p0; }   // отметки в вырезанном месте пропадают вместе с ним
+                if (edit) { Dispatcher.Invoke(Video.Free).Wait(); Engine.EnginePlayerClose(); Library.Replace(i, part, thumb, keep ? i.Tracks : heard != 0 ? [heard] : null, marks); done = path; Log.Write($"Клип обрезан: {path}, {string.Join(" + ", parts.Select(p => $"{p.A:0.0}–{(whole && p == parts[^1] ? "конец" : p.B.ToString("0.0"))}"))}, дорожки {(keep ? "все" : string.Join(" ", gains.Select(g => g.ToString("0.##"))))}"); return; }
                 Library.SetTracks(path, heard != 0 ? heard.ToString() : "", i.Title, marks); done = path; Log.Write($"Сохранён новый клип: {path}, {a:0.0}–{(whole ? "конец" : b.ToString("0.0"))}, громкости {string.Join(" ", gains.Select(g => g.ToString("0.##")))}");
             }
             catch (Exception x) { try { if (part != null) File.Delete(part); } catch { } fail = x.Message; Log.Write("Клип не сохранён: " + x); }
@@ -547,7 +586,7 @@ public partial class MainWindow : Window
         if (Dialog.Visibility == Visibility.Visible) { if (e.Key == Key.Escape) { DCancel_Click(o, e); e.Handled = true; } else if (e.Key == Key.Enter && DOk.IsEnabled) { DOk_Click(o, e); e.Handled = true; } return; }
         if (open == null && MontOn) { if (MontView.Key(e)) e.Handled = true; return; }
         if (open == null || (Keyboard.FocusedElement is Fader && e.Key is (Key.Up or Key.Down))) return;
-        switch (e.Key) { case Key.Escape: if (trimming) { if (!saving) EndTrim(); } else CloseItem(); break; case Key.Left when trimming: Step(-1); break; case Key.Right when trimming: Step(1); break; case Key.Space: Toggle(); break; case Key.Left when open.IsClip: Step(-5); break; case Key.Right when open.IsClip: Step(5); break; case Key.Up or Key.Left: Next(-1); break; case Key.Down or Key.Right: Next(1); break; default: return; }
+        switch (e.Key) { case Key.Escape: if (trimming) { if (!saving) EndTrim(); } else CloseItem(); break; case Key.Delete when trimming: { int k = Bar.Cuts.FindIndex(c => Bar.Position >= c.A - 0.1 && Bar.Position <= c.B + 0.1); if (k >= 0) CutBack(k); break; } case Key.Left when trimming: Step(-1); break; case Key.Right when trimming: Step(1); break; case Key.Space: Toggle(); break; case Key.Left when open.IsClip: Step(-5); break; case Key.Right when open.IsClip: Step(5); break; case Key.Up or Key.Left: Next(-1); break; case Key.Down or Key.Right: Next(1); break; default: return; }
         e.Handled = true;
     }
 }

@@ -1244,10 +1244,10 @@ API EngineVideoSize(int32_t w, int32_t h) { if (auto v = CurV()) { { std::lock_g
 API EngineVideoState(int64_t* pos, int32_t* ended, int32_t* serial, int32_t* w, int32_t* h) { auto v = CurV(); if (!v) return S_FALSE; *pos = v->pos; *ended = v->ended; { std::lock_guard l(v->fm); *serial = v->serial; *w = v->fw; *h = v->fh; } return v->fail; }
 API EngineVideoFrame(uint8_t* dst, int32_t stride, int32_t w, int32_t h) { auto v = CurV(); if (!v) return S_FALSE; std::lock_guard l(v->fm); if (w != v->fw || h != v->fh) return S_FALSE; for (int y = 0; y < h; y++) memcpy(dst + size_t(y) * stride, &v->front[size_t(y) * w * 4], size_t(w) * 4); return S_OK; }
 
-// Новый клип из [from, to). Видео копируется без пережатия, начало встаёт на опорный кадр не позже from.
+// Новый клип из кусков [from, to) по порядку; что между ними, выпадает. Видео копируется без пережатия, каждый кусок начинается с опорного кадра.
 // Звук: одна дорожка, сложенная с заданными громкостями. Если нужна одна дорожка без изменений, она копируется как есть.
 // Выключенные дорожки в новый файл не попадают. gn < 0: оставить все дорожки как есть. Время в единицах по 100 нс
-API EngineTrim(const wchar_t* src, const wchar_t* dst, int64_t from, int64_t to, const float* gains, int32_t gn, const wchar_t* thumb) {
+API EngineCut(const wchar_t* src, const wchar_t* dst, const int64_t* ranges, int32_t parts, const float* gains, int32_t gn, const wchar_t* thumb) {
     return Api([&] {
         EnsureMf(); const bool keep = gn < 0; const Gains g = ToGains(gains, gn); uint32_t mask = 0; bool plain = true;
         for (size_t k = 0; k < kMaxTracks; k++) if (g[k] > 0.004f) { mask |= 1u << k; plain &= std::abs(g[k] - 1.f) < 0.005f; }
@@ -1269,10 +1269,8 @@ API EngineTrim(const wchar_t* src, const wchar_t* dst, int64_t from, int64_t to,
             check_hresult(w->AddStream(ao.get(), &mixOut)); check_hresult(w->SetInputMediaType(mixOut, PcmType().get(), nullptr));
         }
         check_hresult(w->BeginWriting());
-        PROPVARIANT pos; PropVariantInit(&pos); pos.vt = VT_I8; pos.hVal.QuadPart = std::max<int64_t>(0, from); check_hresult(r->SetCurrentPosition(GUID_NULL, pos));
-
-        int64_t t0 = -1, key = -1, last = 0; size_t left = st.size(); std::vector<bool> done(n, false);
-        std::vector<std::pair<FileStream*, com_ptr<IMFSample>>> wait;   // прочитано до того, как выбрано начало
+        int64_t base = 0;   // сколько уже записано прошлыми кусками
+        struct Track { int64_t next = -1, shift = 0, dts = INT64_MIN; bool fresh = true; }; std::vector<Track> tracks(n);
         auto sound = [&](int64_t until) {   // дописать общий звук до этого места нового файла
             for (int64_t end = until * kRate / 10000000; blend && mixed < end;) {
                 int64_t k = std::min<int64_t>(4800, end - mixed); auto x = mr.Read(k, g);
@@ -1280,38 +1278,52 @@ API EngineTrim(const wchar_t* src, const wchar_t* dst, int64_t from, int64_t to,
                 com_ptr<IMFSample> s; check_hresult(MFCreateSample(s.put())); s->AddBuffer(b.get()); s->SetSampleTime(mixed * 10000000 / kRate); s->SetSampleDuration(k * 10000000 / kRate); check_hresult(w->WriteSample(mixOut, s.get())); mixed += k;
             }
         };
-        auto write = [&](FileStream* s, IMFSample* x) {
-            LONGLONG t = 0, d = 0; x->GetSampleTime(&t); x->GetSampleDuration(&d);
-            if (s->video ? t < t0 : t + d / 2 < t0) return;
-            if (s->video) { last = std::max<int64_t>(last, t - t0 + d); sound(t - t0); }
-            // чистая копия: в исходном сэмпле остаётся старое время, и запись посчитала бы по нему длину файла
-            com_ptr<IMFSample> y; check_hresult(MFCreateSample(y.put())); com_ptr<IMFMediaBuffer> b; check_hresult(x->ConvertToContiguousBuffer(b.put())); y->AddBuffer(b.get());
-            UINT32 k = 0; x->GetUINT32(MFSampleExtension_CleanPoint, &k); if (k || !s->video) y->SetUINT32(MFSampleExtension_CleanPoint, TRUE);
-            y->SetSampleTime(std::max<int64_t>(0, t - t0)); y->SetSampleDuration(d); check_hresult(w->WriteSample(s->out, y.get()));
-        };
-        auto begin = [&](int64_t t) { t0 = t; if (blend) mr.Seek(t0 * kRate / 10000000); for (auto& p : wait) write(p.first, p.second.get()); wait.clear(); };
-        while (left) {
-            DWORD si, fl; LONGLONG t; com_ptr<IMFSample> x; check_hresult(r->ReadSample((DWORD)MF_SOURCE_READER_ANY_STREAM, 0, &si, &fl, &t, x.put()));
-            if (si >= n) break;
-            if (done[si]) continue;
-            auto s = std::find_if(st.begin(), st.end(), [&](auto& q) { return q.in == si; }); if (s == st.end()) continue;
-            if ((fl & MF_SOURCE_READERF_ENDOFSTREAM) || (x && t >= to)) { if (s->video && t0 < 0 && key >= 0) begin(key); done[si] = true; left--; continue; }   // дорожку не отключаем: от этого чтение начинается заново, и короткий кусок мог не закончиться никогда
-            if (!x) continue;
-            if (t0 < 0) {
-                if (s->video) {
-                    UINT32 k = 0; x->GetUINT32(MFSampleExtension_CleanPoint, &k);
-                    if (k && (key < 0 || t <= from + 10000)) key = t;
-                    if (key >= 0 && t > from + 10000) begin(key);
+        for (int part = 0; part < parts; part++) {
+            const int64_t from = std::max<int64_t>(0, ranges[part * 2]), to = ranges[part * 2 + 1], slack = part ? 1200000 : 10000;   // время опорного кадра снаружи известно с точностью до пары кадров
+            if (part) check_hresult(r->Flush((DWORD)MF_SOURCE_READER_ALL_STREAMS)); PROPVARIANT pos; PropVariantInit(&pos); pos.vt = VT_I8; pos.hVal.QuadPart = from + (part ? slack : 0); check_hresult(r->SetCurrentPosition(GUID_NULL, pos));
+            int64_t t0 = -1, key = -1, keyDts = 0, last = 0; size_t left = st.size(); std::vector<bool> done(n, false); for (auto& t : tracks) t.fresh = true;
+            std::vector<std::pair<FileStream*, com_ptr<IMFSample>>> wait;   // прочитано до того, как выбрано начало
+            auto write = [&](FileStream* s, IMFSample* x) {
+                LONGLONG t = 0, d = 0; x->GetSampleTime(&t); x->GetSampleDuration(&d); auto& q = tracks[s->in]; int64_t o = t - t0 + base;
+                if (s->video ? t < t0 : t + d / 2 < t0) return;
+                if (s->video) { last = std::max<int64_t>(last, t - t0 + d); sound(o); }
+                else if (part) {   // на стыке звук идёт пакет за пакетом: расхождение с картинкой не больше половины пакета и не накапливается
+                    if (q.fresh) { if (q.next >= 0 && o + d / 2 < q.next) return; q.shift = q.next >= 0 && std::llabs(q.next - o) <= d ? q.next - o : 0; q.fresh = false; } o += q.shift;
                 }
-                if (t0 < 0) { wait.push_back({ &*s, x }); continue; }
+                // чистая копия: в исходном сэмпле остаётся старое время, и запись посчитала бы по нему длину файла
+                com_ptr<IMFSample> y; check_hresult(MFCreateSample(y.put())); com_ptr<IMFMediaBuffer> b; check_hresult(x->ConvertToContiguousBuffer(b.put())); y->AddBuffer(b.get());
+                UINT32 k = 0; x->GetUINT32(MFSampleExtension_CleanPoint, &k); if (k || !s->video) y->SetUINT32(MFSampleExtension_CleanPoint, TRUE);
+                // у записей с B-кадрами порядок раскодирования отличается от порядка показа
+                if (s->video) { UINT64 u = 0; int64_t v = (SUCCEEDED(x->GetUINT64(MFSampleExtension_DecodeTimestamp, &u)) ? (int64_t)u : t) - t0 + base; if (q.dts != INT64_MIN) v = std::max(v, q.dts + 1); q.dts = v; if (v != o) y->SetUINT64(MFSampleExtension_DecodeTimestamp, (UINT64)v); }
+                o = std::max<int64_t>(0, o); if (!s->video) q.next = o + d; y->SetSampleTime(o); y->SetSampleDuration(d); check_hresult(w->WriteSample(s->out, y.get()));
+            };
+            auto begin = [&](int64_t t) { t0 = t; if (!part && keyDts < t0) base = t0 - keyDts;   // первый кадр раскодируется раньше, чем показывается: начинаем чуть позже нуля, чтобы время не стало отрицательным
+                if (blend) { mr.Seek((t0 - base) * kRate / 10000000 + mixed); if (part) for (auto& i : mr.ins) i.gain = 0; } for (auto& p : wait) write(p.first, p.second.get()); wait.clear(); };
+            while (left) {
+                DWORD si, fl; LONGLONG t; com_ptr<IMFSample> x; check_hresult(r->ReadSample((DWORD)MF_SOURCE_READER_ANY_STREAM, 0, &si, &fl, &t, x.put()));
+                if (si >= n) break;
+                if (done[si]) continue;
+                auto s = std::find_if(st.begin(), st.end(), [&](auto& q) { return q.in == si; }); if (s == st.end()) continue;
+                if ((fl & MF_SOURCE_READERF_ENDOFSTREAM) || (x && t >= to)) { if (s->video && t0 < 0 && key >= 0) begin(key); done[si] = true; left--; continue; }   // дорожку не отключаем: от этого чтение начинается заново, и короткий кусок мог не закончиться никогда
+                if (!x) continue;
+                if (t0 < 0) {
+                    if (s->video) {
+                        UINT32 k = 0; x->GetUINT32(MFSampleExtension_CleanPoint, &k);
+                        if (k && (key < 0 || t <= from + slack)) { UINT64 u = 0; key = t; keyDts = SUCCEEDED(x->GetUINT64(MFSampleExtension_DecodeTimestamp, &u)) ? (int64_t)u : t; }
+                        if (key >= 0 && t > from + slack) begin(key);
+                    }
+                    if (t0 < 0) { wait.push_back({ &*s, x }); continue; }
+                }
+                write(&*s, x.get());
             }
-            write(&*s, x.get());
+            if (t0 < 0) winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_NO_DATA));
+            base += last; sound(base);
         }
-        if (t0 < 0) winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_NO_DATA));
-        sound(last); check_hresult(w->Finalize()); w = nullptr; r = nullptr;
+        check_hresult(w->Finalize()); w = nullptr; r = nullptr;
         if (thumb && *thumb) try { FirstFrame(dst, thumb, 480); } catch (...) {}
     });
 }
+API EngineTrim(const wchar_t* src, const wchar_t* dst, int64_t from, int64_t to, const float* gains, int32_t gn, const wchar_t* thumb) { const int64_t r[]{ from, to }; return EngineCut(src, dst, r, 1, gains, gn, thumb); }
 // ---------------------------------------------------------------- монтаж
 // Склеивает куски разных файлов в одно видео: каждый кадр приводится к общему размеру и частоте, звук к одной дорожке.
 // Раскодирует, масштабирует и сжимает видеокарта

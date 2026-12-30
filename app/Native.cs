@@ -34,7 +34,7 @@ static class Engine
     [DllImport(Dll)] public static extern int EngineStop();
     [DllImport(Dll, CharSet = CharSet.Unicode)] public static extern int EngineSave(string path, int seconds, double cutEnd, StringBuilder layout, int cch, out long startedAgo);
     [DllImport(Dll, CharSet = CharSet.Unicode)] public static extern int EngineScreenshot(string path, IntPtr monitor, int maxWidth, int jpeg);
-    [DllImport(Dll, CharSet = CharSet.Unicode)] public static extern int EngineTrim(string src, string dst, long from, long to, float[]? gains, int n, string thumb);
+    [DllImport(Dll, CharSet = CharSet.Unicode)] public static extern int EngineCut(string src, string dst, long[] ranges, int parts, float[]? gains, int n, string thumb);
     [DllImport(Dll, CharSet = CharSet.Unicode)] public static extern int EngineMonitorShot(string path, IntPtr monitor, int maxWidth);
     [DllImport(Dll, CharSet = CharSet.Unicode)] public static extern int EnginePlayerOpen(string path);
     [DllImport(Dll)] public static extern int EnginePlayerClose();
