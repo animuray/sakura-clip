@@ -23,7 +23,7 @@ public sealed class MediaItem : INotifyPropertyChanged
     public required bool IsClip { get; init; }
     public DateTime Date { get; init; }
     public long Size { get; init; }
-    public int Ms { get; init; }
+    public int Ms { get; set; }
     public int[]? Tracks { get; init; }   // из чего состоит каждая звуковая дорожка
     public string Title { get; init; } = "";   // название момента, если есть
     public List<Mark> Marks { get; init; } = [];
@@ -33,11 +33,15 @@ public sealed class MediaItem : INotifyPropertyChanged
     public Day? Day { get; set; }
     bool fav; public bool Fav { get => fav; set { fav = value; Raise(nameof(Fav)); } }
     ImageSource? image; bool asked;
-    static readonly SemaphoreSlim gate = new(3);
+    static readonly SemaphoreSlim gate = new(3), make = new(1);
     // Картинка грузится только когда карточка появилась на экране
     public ImageSource? Image { get { if (!asked) { asked = true; Load(); } return image; } }
     async void Load()
     {
+        if (IsClip && (Ms == 0 || !File.Exists(Library.ThumbPath(Path))))   // у видео из других папок картинки ещё нет, а у записей OBS в заголовке нет и длины
+        {
+            await make.WaitAsync(); try { int ms = await Task.Run(() => Library.MakeThumb(Path)); if (Ms == 0 && ms > 0) { Ms = ms; Library.SetMs(this); Raise(nameof(Length)); Raise(nameof(HasLength)); } } finally { make.Release(); }
+        }
         await gate.WaitAsync();
         try { image = await Task.Run(() => Library.Thumb(IsClip ? Library.ThumbPath(Path) : Path)); } finally { gate.Release(); }
         Raise(nameof(Image));
@@ -60,10 +64,15 @@ public static class Library
     static void SaveMeta() { try { var t = MetaPath + ".tmp"; File.WriteAllText(t, JsonSerializer.Serialize(M)); File.Move(t, MetaPath, true); } catch (Exception e) { Log.Write("Библиотека не сохранена: " + e.Message); } }
 
     // Ключ не зависит от того, где лежит папка с записями: «Клипы\Игра\файл»
-    public static string Key(string p) => string.Join('\\', p.Split('\\')[^3..]).ToLowerInvariant();
+    public static string Key(string p) => string.Join('\\', p.Split('\\').TakeLast(3)).ToLowerInvariant();
     public static string ThumbFor(string key) => Path.Combine(Settings.DataDir, "thumbs", Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(key)))[..20] + ".jpg");
     public static string ThumbPath(string clip) => ThumbFor(Key(clip));
     public static string IconPath(string game) => Path.Combine(Settings.DataDir, "icons", game + ".png");
+    public static void SetMs(MediaItem i) { lock (L) { if (M.TryGetValue(i.Key, out var m)) { m.Ms = i.Ms; SaveMeta(); } } }
+    public static int MakeThumb(string clip)   // заодно длина видео
+    {
+        var to = ThumbPath(clip); var tmp = to + ".new.jpg"; long d = 0; try { Directory.CreateDirectory(Path.GetDirectoryName(to)!); if (Engine.EngineProbe(clip, 0, tmp, out _, out _, out d, out _) >= 0 && File.Exists(tmp)) File.Move(tmp, to, true); } catch (Exception e) { Log.Write("Картинка клипа не сделана: " + e.Message); } return (int)(d / 10000);
+    }
     public static void SetFav(MediaItem i, bool v) { lock (L) { if (!M.TryGetValue(Key(i.Path), out var m)) M[Key(i.Path)] = m = new() { Ms = i.Ms, Size = i.Size }; m.Fav = v; SaveMeta(); } i.Fav = v; }
     public static void SetTracks(string path, string layout, string title = "", List<Mark>? marks = null)
     {
@@ -101,6 +110,15 @@ public static class Library
                         if (clips && (m == null || m.Size != f.Length)) { m = new() { Fav = m?.Fav ?? false, Tracks = m?.Tracks, Title = m?.Title, Marks = m?.Marks, Size = f.Length, Ms = Duration(f.FullName) }; M[Key(f.FullName)] = m; changed = true; }
                         r.Add(new() { Path = f.FullName, Game = d.Name, IsClip = clips, Date = f.CreationTime, Size = f.Length, Ms = m?.Ms ?? 0, Fav = m?.Fav ?? false, Tracks = m?.Tracks, Title = m?.Title ?? "", Marks = m?.Marks ?? [] });
                     }
+            }
+            // видео из других папок
+            var known = r.Select(i => i.Game).Distinct().ToList();
+            foreach (var f in Folders.Files(folder))
+            {
+                bool clip = f.Extension.Equals(".mp4", StringComparison.OrdinalIgnoreCase); if (f.Name.EndsWith(".part.mp4", StringComparison.OrdinalIgnoreCase)) continue; var key = Key(f.FullName); M.TryGetValue(key, out var m);
+                if (clip && (m == null || m.Size != f.Length)) { m = new() { Fav = m?.Fav ?? false, Tracks = m?.Tracks, Title = m?.Title, Marks = m?.Marks, Size = f.Length, Ms = Duration(f.FullName) }; M[key] = m; changed = true; }
+                var game = Folders.Game(f, known); if (!known.Contains(game)) known.Add(game);
+                r.Add(new() { Path = f.FullName, Game = game, IsClip = clip, Date = f.CreationTime, Size = f.Length, Ms = m?.Ms ?? 0, Fav = m?.Fav ?? false, Tracks = m?.Tracks, Title = m?.Title ?? "", Marks = m?.Marks ?? [] });
             }
             if (changed) SaveMeta();
         }

@@ -26,7 +26,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent(); if (Environment.GetEnvironmentVariable("SAKURACLIP_NOREC") != null) Volume.Value = 0;
-        SetView.Changed += Labels; Labels();
+        SetView.Changed += Labels; SetView.FoldersChanged += Refresh; Labels();
         SeekMarks.Picked += t => { Jump(t); resume = false; if (!playing) Toggle(); }; TrimMarks.Picked += t => { Jump(t); Bar.Position = t; resume = false; };
         MontView.Ask = (t, x, ok, go) => Ask(t, x, null, ok, null, _ => go()); MontView.DeleteClips = Delete; MontView.Loud = () => Volume.Value; MontView.Changed += MontCount;
         MeView.Crop = Crop; MeView.Changed += Me; MeView.ShowAll += () => Home_Click(this, new()); MeView.Play += (i, list) => { view = list; Library.GroupByDay(view); OpenItem(i); }; Me();
@@ -222,7 +222,7 @@ public partial class MainWindow : Window
     {
         if (items.Count == 0) return; bool clips = items.All(i => i.IsClip), shots = items.All(i => !i.IsClip); int n = items.Count;
         var what = n == 1 ? (clips ? "этот клип" : "этот скриншот") : clips ? Stats.Plural(n, "клип", "клипа", "клипов") : shots ? Stats.Plural(n, "скриншот", "скриншота", "скриншотов") : Stats.Plural(n, "файл", "файла", "файлов");
-        Ask($"Удалить {what}?", (n == 1 ? $"{items[0].Heading}, {items[0].Date:d MMMM}, {items[0].Info}. " : "") + "Из корзины Windows можно будет вернуть.", null, "Удалить", null, _ => { before?.Invoke(); Dispatcher.BeginInvoke(() => Delete(items), DispatcherPriority.Background); });
+        Ask($"Удалить {what}?", (n == 1 ? $"{items[0].Heading}, {items[0].Date:d MMMM}, {items[0].Info}. " : "") + Bin.Note(items.Select(i => (i.Path, i.Size))), null, "Удалить", null, _ => { before?.Invoke(); Dispatcher.BeginInvoke(() => Delete(items), DispatcherPriority.Background); });
     }
     void Reveal_Click(object o, RoutedEventArgs e) => Reveal(Of(o));
     void Fav_Click(object o, RoutedEventArgs e) => Fav(Of(o));
@@ -410,6 +410,17 @@ public partial class MainWindow : Window
         CloseItem(); OpenItem(view.First(i => i.Tracks?.Length > 2)); await Task.Delay(2500); string Now() => $"микшер {MixerBox.Visibility}, жёлтое {MixWarn.Visibility}/{TrimWarn.Visibility}, высота ручки {(tracks.Count > 0 ? tracks[0].Fader.ActualHeight : 0):0}, «{MixWarnText.Text}»";
         Log.Write("тест: открыл: " + Now()); if (trim) { StartTrim(); await Task.Delay(800); } Mix_Click(this, new()); await Task.Delay(300); Log.Write("тест: микшер: " + Now()); tracks[0].Fader.Value = .5; TracksChanged(); await Task.Delay(200); Log.Write("тест: тише: " + Now()); tracks[^1].Fader.Toggle(); await Task.Delay(200); Log.Write("тест: выключил: " + Now());
         MixReset_Click(this, new()); await Task.Delay(200); Log.Write("тест: вернул: " + Now()); tracks[0].Fader.Toggle(); await Task.Delay(1500); Next(1); await Task.Delay(2500); Log.Write("тест: следующий клип: " + Now()); if (trim) { Mix_Click(this, new()); await Task.Delay(200); Log.Write("тест: обрезка, микшер закрыт: " + Now()); } else { CloseItem(); OpenItem(view[0]); await Task.Delay(2000); Log.Write("тест: открыл заново: " + Now()); CloseItem(); OpenItem(view.First(i => i.Tracks?.Length > 2)); await Task.Delay(2000); Mix_Click(this, new()); tracks[0].Fader.Toggle(); } Log.Write("тест: готово");
+    }
+    // Только читает: ничего в чужих папках не меняется
+    public async void TestFolders(string shot)
+    {
+        CloseItem(); await Task.Delay(500); var own = all.Count(i => i.Path.StartsWith(s.Folder, StringComparison.OrdinalIgnoreCase)); Log.Write($"тест: всего {all.Count}, своих {own}, из других папок {all.Count - own}, без длины {all.Count(i => i.IsClip && i.Ms == 0)}, одинаковых ключей {all.Count - all.Select(i => i.Key).Distinct().Count()}");
+        foreach (var g in all.GroupBy(i => i.Game).OrderByDescending(g => g.Count())) Log.Write($"тест: {g.Key}: {g.Count()}, из других папок {g.Count(i => !i.Path.StartsWith(s.Folder, StringComparison.OrdinalIgnoreCase))}"); var ext = all.Where(i => i.IsClip && !i.Path.StartsWith(s.Folder, StringComparison.OrdinalIgnoreCase)).ToList();
+        var t = Stopwatch.StartNew(); foreach (var i in ext) _ = i.Image; while (ext.Any(i => i.Image == null) && t.Elapsed.TotalSeconds < 150) await Task.Delay(200); Log.Write($"тест: картинок {ext.Count(i => i.Image != null)} из {ext.Count} за {t.Elapsed.TotalSeconds:0} с"); t.Restart(); await Reload(); Log.Write($"тест: повторное чтение {t.ElapsedMilliseconds} мс, без длины {all.Count(i => i.IsClip && i.Ms == 0)}");
+        async Task Snap(string n) { await Task.Delay(900); var v = (FrameworkElement)Content; var r = new System.Windows.Media.Imaging.RenderTargetBitmap((int)ActualWidth, (int)ActualHeight, 96, 96, PixelFormats.Pbgra32); var bg = new DrawingVisual(); using (var d = bg.RenderOpen()) d.DrawRectangle(Background, null, new Rect(0, 0, ActualWidth, ActualHeight)); r.Render(bg); r.Render(v); var e = new System.Windows.Media.Imaging.PngBitmapEncoder(); e.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(r)); using var o = File.Create($"{shot}.{n}.png"); e.Save(o); }
+        GamesList.Children.OfType<RadioButton>().First(b => (string)b.Tag == "VALORANT").IsChecked = true; when = Period.Days(new(2025, 11, 1), new(2026, 5, 1)); Again(); await Snap("val"); AskDelete(view.Where(i => i.Size > 1L << 30).Take(30).ToList()); Log.Write("тест: " + DText.Text); DCancel_Click(this, new()); AskDelete([view[0]]); Log.Write("тест: " + DText.Text); DCancel_Click(this, new());
+        foreach (var i in new[] { ext.MaxBy(i => i.Ms)!, ext.MaxBy(i => i.Size)!, ext[^1] }) { OpenItem(i); await Task.Delay(1800); Log.Write($"тест: открыл {i.Heading} {i.Length} {i.SizeText}: кадров {Video.Frames}, место {Video.Position:0.0}, ошибка {PlayFail.Visibility}; {TestSound()}"); Jump(i.Ms / 2000.0); await Task.Delay(900); Log.Write($"тест: середина {Video.Position:0.0} из {i.Ms / 1000.0:0}"); CloseItem(); }
+        NavSet.IsChecked = true; await Snap("set"); Log.Write("тест: готово");
     }
     public async void TestMontage(string shot, bool lane)
     {

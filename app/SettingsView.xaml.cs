@@ -17,7 +17,7 @@ namespace SakuraClip;
 public partial class SettingsView : UserControl
 {
     readonly Settings s = App.Current.Settings; readonly DispatcherTimer apply = new() { Interval = TimeSpan.FromMilliseconds(700) }; bool loading = true; Button? picking;
-    public event Action? Changed;
+    public event Action? Changed, FoldersChanged;
 
     public SettingsView()
     {
@@ -105,7 +105,7 @@ public partial class SettingsView : UserControl
         Check(Notes, s.Notifications, v => s.Notifications = v, false); Check(Snd, s.Sound, v => s.Sound = v, false); Check(Auto, App.Autostart, v => App.Autostart = v, false);
         SysVol.Value = s.SystemVolume; SysVol.ValueChanged += (_, _) => { s.SystemVolume = (int)SysVol.Value; E(); };
         MicVol.Value = s.MicVolume; MicVol.ValueChanged += (_, _) => { s.MicVolume = (int)MicVol.Value; E(); };
-        AppNote.Text = $"Запуск и уведомления. Версия {App.Version}."; ShowGames();
+        AppNote.Text = $"Запуск и уведомления. Версия {App.Version}."; ShowGames(); ShowFolders();
         void Dim() { bool a = s.Auto; AutoLen.IsEnabled = DotaOn.IsEnabled = AchOn.IsEnabled = a; ValPicks.IsEnabled = a && s.ValorantAuto; DotaPicks.IsEnabled = a && s.DotaAuto; AchRate.IsEnabled = a && s.SteamAuto; }
         Check(AutoOn, s.Auto, v => { s.Auto = v; Dim(); }, false); Check(ValOn, s.ValorantAuto, v => { s.ValorantAuto = v; Dim(); }, false); Check(DotaOn, s.DotaAuto, v => { s.DotaAuto = v; Dim(); }, false); Check(AchOn, s.SteamAuto, v => { s.SteamAuto = v; Dim(); }, false);
         Fill(AutoLen, s.AutoSeconds, v => s.AutoSeconds = v, [("30 секунд", 30), ("1 минута", 60), ("1,5 минуты", 90), ("2 минуты", 120)], E);
@@ -144,6 +144,16 @@ public partial class SettingsView : UserControl
             d.Children.Add(x); d.Children.Add(new TextBlock { Text = Path.GetFileName(g), ToolTip = g, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis }); GameList.Children.Add(d);
         }
     }
+    void ShowFolders()
+    {
+        FolderList.Children.Clear();
+        foreach (var f in Folders.List())
+        {
+            var d = new DockPanel { Margin = new(0, 0, 0, 8) }; var x = new Button { Content = "Убрать", Padding = new(12, 6, 12, 6), ToolTip = "Перестать показывать. Файлы останутся на месте" }; DockPanel.SetDock(x, Dock.Right); x.Click += (_, _) => { Folders.Remove(f); ShowFolders(); FoldersChanged?.Invoke(); };
+            d.Children.Add(x); d.Children.Add(new TextBlock { Text = f, ToolTip = f, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis }); FolderList.Children.Add(d);
+        }
+    }
+    void AddFolder_Click(object o, RoutedEventArgs e) { var d = new OpenFolderDialog(); if (d.ShowDialog(Window.GetWindow(this)) != true) return; if (Folders.Add(d.FolderName, s.Folder) is { } why) Toast.Show(new(false, "Папка не добавлена", why, null)); else { ShowFolders(); FoldersChanged?.Invoke(); } }
     void AddGame_Click(object o, RoutedEventArgs e)
     {
         var m = new ContextMenu { PlacementTarget = AddGame, Placement = PlacementMode.Bottom };

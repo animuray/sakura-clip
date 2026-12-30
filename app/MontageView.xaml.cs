@@ -342,7 +342,7 @@ public partial class MontageView : UserControl
     void FilmPath_Click(object o, RoutedEventArgs e) { if (film == null) return; try { Clipboard.SetText(film.Path); Toast.Show(new(true, "Путь скопирован", film.Path, null)); } catch (Exception x) { Log.Write("Не скопировано: " + x.Message); } }
     void FilmReveal_Click(object o, RoutedEventArgs e) { if (film != null) Process.Start("explorer.exe", $"/select,\"{film.Path}\""); }
     void FilmDelete_Click(object o, RoutedEventArgs e) { if (film is not { } f) return; if (playing) Toggle(); AskFilm(f); }
-    void AskFilm(Film f) => Ask?.Invoke($"Удалить видео «{f.Name}»?", $"{f.Time}, {Library.Bytes(f.Size)}. Клипы и лента монтажа останутся. Из корзины Windows видео можно вернуть.", "Удалить", async () =>
+    void AskFilm(Film f) => Ask?.Invoke($"Удалить видео «{f.Name}»?", $"{f.Time}, {Library.Bytes(f.Size)}. Клипы и лента монтажа останутся. {Bin.Note([(f.Path, f.Size)])}", "Удалить", async () =>
     { bool here = film == f; if (here) { Shut(); await FilmVideo.Free(); } try { FileSystem.DeleteFile(f.Path, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin); Montage.Drop(f); } catch (Exception x) { Log.Write("Видео не удалено: " + x.Message); } if (here) film = null; Show(); });
     // Перетаскивание, общая дорожка и списки качества: те же вызовы, что от мыши
     public async Task TestLane(string files, Func<string, Task> snap, Action<FrameworkElement, string> png, Action answer)
@@ -394,7 +394,7 @@ public partial class MontageView : UserControl
     void AskDelete_Click(object o, RoutedEventArgs e)
     {
         if (film is not { } f) return; var l = marks.Where(m => m.Box.IsChecked == true).Select(m => m.Clip).ToList(); if (l.Count == 0) return; if (!File.Exists(f.Path)) { Toast.Show(new(false, "Клипы не тронуты", "Готового видео нет на месте", null)); return; }
-        int fav = l.Count(i => i.Fav); Ask?.Invoke($"Удалить {Stats.Plural(l.Count, "клип", "клипа", "клипов")}?", (fav > 0 ? $"Среди них {Stats.Plural(fav, "избранный", "избранных", "избранных")}. " : "") + "Готовое видео останется. Клипы можно будет вернуть из корзины Windows.", "Удалить", () =>
+        int fav = l.Count(i => i.Fav); Ask?.Invoke($"Удалить {Stats.Plural(l.Count, "клип", "клипа", "клипов")}?", (fav > 0 ? $"Среди них {Stats.Plural(fav, "избранный", "избранных", "избранных")}. " : "") + "Готовое видео останется. " + Bin.Note(l.Select(i => (i.Path, i.Size))), "Удалить", () =>
         {
             DeleteClips?.Invoke(l); var gone = l.Where(i => !File.Exists(i.Path)).Select(i => i.Path).ToHashSet(StringComparer.OrdinalIgnoreCase); P.RemoveAll(p => gone.Contains(p.Path)); past.Clear(); sel = P.Count > 0 ? 0 : -1; if (P.All(p => p.Asset)) { P.Clear(); sel = -1; } else for (int k = P.Count - 1; k > 0; k--) if (P[k].Asset && P[k].Path == P[k - 1].Path) P.RemoveAt(k);   // одни переходы без клипов не нужны
             f.Clips.RemoveAll(gone.Contains); f.Asked = true; all.RemoveAll(i => gone.Contains(i.Path)); Montage.Save(); Changed?.Invoke(); AskBox.Visibility = Visibility.Collapsed; Toast.Show(new(gone.Count == l.Count, gone.Count == l.Count ? "Клипы удалены" : "Удалились не все клипы", $"{Stats.Plural(gone.Count, "файл", "файла", "файлов")} в корзине Windows", null));
