@@ -43,7 +43,6 @@ public sealed class Settings
     public int SteamRarity { get; set; } = 10;         // клип, если достижение есть не больше чем у стольких процентов игроков; 100 = любое
     public string GameToken { get; set; } = Guid.NewGuid().ToString("N");
     public int[]? Window { get; set; }                // место и размер окна: развёрнуто, слева, сверху, справа, снизу
-    public bool Mixer { get; set; } = true;           // открыт ли микшер в просмотре
     public List<string> ExtraGames { get; set; } = [];
     public List<string> NotGames { get; set; } = [];
 

@@ -268,6 +268,8 @@ public sealed class MarkStrip : FrameworkElement
             d.PushTransform(new MatrixTransform(0.52, 0, 0, 0.52, x - 6.24, R - 6.24)); d.DrawGeometry(null, new Pen(c, 2.3) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round }, (Geometry)FindResource(MarkArt.Icon(k))); d.Pop();
         }
     }
+    // мимо значков щелчок проходит насквозь, к полосе перемотки под ними
+    protected override HitTestResult? HitTestCore(PointHitTestParameters p) => Hit(p.HitPoint.X) >= 0 ? new PointHitTestResult(this, p.HitPoint) : null;
     int Hit(double x) { int b = -1; double best = R + 3; for (int i = 0; i < groups.Count; i++) { double q = Math.Abs(groups[i].X - x); if (q < best) { best = q; b = i; } } return b; }
     protected override void OnMouseMove(System.Windows.Input.MouseEventArgs e)
     {
