@@ -160,8 +160,22 @@ public sealed class TrimBar : FrameworkElement
     public event Action<int, bool, double>? CutMoved; public event Action<int>? CutPicked;
     public event Action<bool, double>? Changed; public event Action<double>? Seeked; public event Action? Grabbed;
     double Span => Math.Max(1, ActualWidth - 2 * H);
-    double X(double t) => H + Span * Math.Clamp(t / Maximum, 0, 1);
-    double At(double x) => Math.Clamp((x - H) / Span, 0, 1) * Maximum;
+    // Уже вырезанное: на полосе этого места нет, края сошлись. Все времена остаются от исходного клипа, полоса только рисует их ближе. fold: 0 = ещё видно, 1 = схлопнулось
+    List<(double A, double B)> gone = []; (double A, double B)? folding; double fold = 1;
+    public IReadOnlyList<(double A, double B)> Gone => gone;
+    public void SetGone(IEnumerable<(double A, double B)> list, (double A, double B)? fresh = null)
+    {
+        gone = Join(list); folding = null; fold = 1; if (fresh is { } f && SystemParameters.ClientAreaAnimation) { folding = f; fold = 0; var t = System.Diagnostics.Stopwatch.StartNew(); EventHandler? step = null; step = (_, _) => { double k = Math.Min(1, t.ElapsedMilliseconds / 260.0); fold = 1 - Math.Pow(1 - k, 3); InvalidateVisual(); Moved?.Invoke(); if (k >= 1 || folding != f) { CompositionTarget.Rendering -= step; if (folding == f) folding = null; } }; CompositionTarget.Rendering += step; }
+        InvalidateVisual(); Moved?.Invoke();
+    }
+    public event Action? Moved;   // полоса сдвинулась под тем, что нарисовано над ней
+    public static List<(double A, double B)> Join(IEnumerable<(double A, double B)> l) { var r = new List<(double A, double B)>(); foreach (var c in l.OrderBy(c => c.A)) if (r.Count > 0 && c.A <= r[^1].B + 0.001) r[^1] = (r[^1].A, Math.Max(r[^1].B, c.B)); else r.Add(c); return r; }
+    // Время исходного клипа в место на сложенной полосе и обратно
+    public double Fold(double t) { double cut = gone.Sum(g => Math.Max(0, Math.Min(t, g.B) - g.A)); if (folding is { } f && fold < 1) cut -= (1 - fold) * Math.Max(0, Math.Min(t, f.B) - f.A); return t - cut; }
+    public double Unfold(double v) { foreach (var g in gone) { if (v < g.A - 0.0005) break; v += g.B - g.A; } return v; }
+    double Xv(double v) => H + Span * Math.Clamp(v / Math.Max(0.001, Fold(Maximum)), 0, 1);
+    internal double X(double t) => Xv(Fold(t));
+    double At(double x) => Math.Min(Maximum, Unfold(Math.Clamp((x - H) / Span, 0, 1) * Fold(Maximum)));
     Brush B(string k) => (Brush)FindResource(k);
     public TrimBar() { IsEnabledChanged += (_, _) => Opacity = IsEnabled ? 1 : 0.5; Focusable = false; }
 
@@ -171,10 +185,12 @@ public sealed class TrimBar : FrameworkElement
         d.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, ActualWidth, h));
         d.DrawRoundedRectangle(B("Hover"), null, new Rect(H, 5, Span, h - 10), 6, 6);
         // деления: раз в секунду, на длинных клипах реже
-        double step = Maximum <= 40 ? 1 : Maximum <= 120 ? 5 : Maximum <= 400 ? 15 : 30; var tick = new Pen(B("Line"), 1);
-        for (double t = step; t < Maximum; t += step) { double x = Math.Round(X(t)) + 0.5; d.DrawLine(tick, new(x, h - 15), new(x, h - 6)); }
+        double full = Fold(Maximum), step = full <= 40 ? 1 : full <= 120 ? 5 : full <= 400 ? 15 : 30; var tick = new Pen(B("Line"), 1);
+        for (double t = step; t < full; t += step) { double x = Math.Round(Xv(t)) + 0.5; d.DrawLine(tick, new(x, h - 15), new(x, h - 6)); }
         d.DrawRectangle(B("AccentSoft"), null, new Rect(a, 5, Math.Max(0, b - a), h - 10));
         var edge = new Pen(B("Accent"), 2); d.DrawLine(edge, new(a, 5), new(b, 5)); d.DrawLine(edge, new(a, h - 5), new(b, h - 5));
+        // место, где сошлись края
+        foreach (var g in gone) { double x = Math.Round(X(g.A)) + 0.5; if (folding == g && fold < 1) { d.DrawRectangle(Away, null, new Rect(x, 5, Math.Max(0, X(g.B) - x), h - 10)); continue; } d.DrawLine(Seam, new(x, 6), new(x, h - 6)); foreach (var (y, k) in new[] { (5.0, 1), (h - 5, -1) }) { var tri = new StreamGeometry(); using (var c = tri.Open()) { c.BeginFigure(new(x - 5, y), true, true); c.LineTo(new(x + 5, y), false, false); c.LineTo(new(x, y + 6 * k), false, false); } d.DrawGeometry(Red, null, tri); } }
         foreach (var (ca, cb) in Cuts)
         {
             double x0 = X(ca), x1 = X(cb); var r = new Rect(x0, 5, Math.Max(2, x1 - x0), h - 10); d.DrawRectangle(Away, null, r); d.PushClip(new RectangleGeometry(r)); for (double q = x0 - h; q < x1; q += 9) d.DrawLine(Stripe, new(q, h - 5), new(q + h - 10, 5)); d.Pop();
@@ -188,7 +204,7 @@ public sealed class TrimBar : FrameworkElement
             d.DrawRoundedRectangle(Brushes.White, null, new Rect(r.X + H / 2 - 1, h / 2 - 7, 2, 14), 1, 1);
         }
     }
-    static readonly Brush Red = Frozen(0xFF, 0xEF, 0x44, 0x44), Away = Frozen(0xD9, 0x2A, 0x10, 0x18); static readonly Pen Stripe = FrozenPen();
+    static readonly Brush Red = Frozen(0xFF, 0xEF, 0x44, 0x44), Away = Frozen(0xD9, 0x2A, 0x10, 0x18); static readonly Pen Stripe = FrozenPen(), Seam = new(Red, 1.5) { DashStyle = new DashStyle([2, 2], 0) };
     static Brush Frozen(byte a, byte r, byte g, byte b) { var q = new SolidColorBrush(Color.FromArgb(a, r, g, b)); q.Freeze(); return q; }
     static Pen FrozenPen() { var q = new Pen(Frozen(0x66, 0xEF, 0x44, 0x44), 2); q.Freeze(); return q; }
     // Крестик в середине вырезанного места возвращает его
