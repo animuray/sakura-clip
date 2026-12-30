@@ -43,14 +43,14 @@ public partial class App : Application
         Recorder.Saving += src => Dispatcher.BeginInvoke(() => { if (Settings.Notifications) Toast.Show(new(true, "Сохраняю клип…", src, null)); });
         Recorder.Changed += s => Dispatcher.BeginInvoke(() => { UpdateTray(s); window?.OnState(s); });
         Auto = new AutoClips(Recorder, Settings); try { Settings.Save(); } catch { }   // ключ связи с Dota должен быть постоянным
-        keys = new Hotkeys(); BindKeys();
+        keys = new Hotkeys(); BindKeys(); Montage.Clean();
         MakeTray();
         SystemEvents.SessionSwitch += OnSession;
         if (Environment.GetEnvironmentVariable("SAKURACLIP_NOREC") != null) Recorder.Paused = true;   // проверка окна: ничего не записывать
         Recorder.Start(); Auto.Start();
 
         var th = new Thread(() => { while (showEvent.WaitOne() && !exiting) Dispatcher.BeginInvoke(ShowWindow); }) { IsBackground = true }; th.Start();
-        var quit = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SakuraClip.Quit" + tag); new Thread(() => { quit.WaitOne(); if (!exiting) Dispatcher.BeginInvoke(Quit); }) { IsBackground = true }.Start();
+        var quit = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SakuraClip.Quit" + tag); new Thread(() => { quit.WaitOne(); if (!exiting) Dispatcher.BeginInvoke(() => Quit("по просьбе установщика")); }) { IsBackground = true }.Start();
         if (!e.Args.Contains("--tray")) ShowWindow();
     }
     void OnSession(object s, SessionSwitchEventArgs a)
@@ -75,7 +75,7 @@ public partial class App : Application
             window.ShowActivated = false; window.WindowStartupLocation = WindowStartupLocation.Manual; window.Left = -6000; if (Environment.GetEnvironmentVariable("SAKURACLIP_SIZE")?.Split('x') is { Length: 2 } sz) { window.Width = int.Parse(sz[0]); window.Height = int.Parse(sz[1]); } window.Show(); window.Refresh();
             var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
             t.Tick += (_, _) => { var r = new System.Windows.Media.Imaging.RenderTargetBitmap((int)window.ActualWidth, (int)window.ActualHeight, 96, 96, System.Windows.Media.PixelFormats.Pbgra32); var bg = new System.Windows.Media.DrawingVisual(); using (var d = bg.RenderOpen()) { d.DrawRectangle(window.Background, null, new Rect(0, 0, window.ActualWidth, window.ActualHeight)); } r.Render(bg); r.Render((System.Windows.Media.Visual)window.Content); var e = new System.Windows.Media.Imaging.PngBitmapEncoder(); e.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(r)); try { using var s = File.Create(shot + ".tmp"); e.Save(s); s.Close(); File.Move(shot + ".tmp", shot, true); } catch { } };
-            if (Environment.GetEnvironmentVariable("SAKURACLIP_OPEN") != null) { var o = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) }; o.Tick += (_, _) => { o.Stop(); window.OpenFirst(); var m = Environment.GetEnvironmentVariable("SAKURACLIP_OPEN"); if (m is "trim" or "drag" or "playtrim") window.StartTrim(); if (m != null && m.StartsWith("set") && int.TryParse(m[3..], out var n)) window.TestSettings(n); if (m == "album") window.TestAlbums(); if (m == "mix") window.TestMix(); if (m == "flip") window.TestFlip(); if (m == "del") window.TestDelete(); if (m == "toast") Toast.Test(); if (m == "seek") window.TestSeek(); if (m == "edit") window.TestEdit(); if (m == "shots") window.TestShots(); if (m == "tray") TestTray(shot); if (m == "filter") window.TestFilter(); if (m == "slide") window.TestSlide(); if (m == "warn") window.TestWarn(false); if (m == "warntrim") window.TestWarn(true); if (m != null && m.StartsWith("me-")) window.TestProfile(m[3..]); if (m is "play" or "playtrim") { var z = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; z.Tick += (_, _) => Log.Write("тест: " + window.TestSound()); z.Start(); } if (m == "drag") { var q = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) }; q.Tick += (_, _) => { q.Stop(); window.TestDrag(); }; q.Start(); } }; o.Start(); }
+            if (Environment.GetEnvironmentVariable("SAKURACLIP_OPEN") != null) { var o = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) }; o.Tick += (_, _) => { o.Stop(); window.OpenFirst(); var m = Environment.GetEnvironmentVariable("SAKURACLIP_OPEN"); if (m is "trim" or "drag" or "playtrim") window.StartTrim(); if (m != null && m.StartsWith("set") && int.TryParse(m[3..], out var n)) window.TestSettings(n); if (m == "album") window.TestAlbums(); if (m == "mix") window.TestMix(); if (m == "flip") window.TestFlip(); if (m == "del") window.TestDelete(); if (m == "toast") Toast.Test(); if (m == "seek") window.TestSeek(); if (m == "edit") window.TestEdit(); if (m == "shots") window.TestShots(); if (m == "tray") TestTray(shot); if (m == "montage") window.TestMontage(shot); if (m == "filter") window.TestFilter(); if (m == "slide") window.TestSlide(); if (m == "warn") window.TestWarn(false); if (m == "warntrim") window.TestWarn(true); if (m != null && m.StartsWith("me-")) window.TestProfile(m[3..]); if (m is "play" or "playtrim") { var z = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) }; z.Tick += (_, _) => Log.Write("тест: " + window.TestSound()); z.Start(); } if (m == "drag") { var q = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) }; q.Tick += (_, _) => { q.Stop(); window.TestDrag(); }; q.Start(); } }; o.Start(); }
             t.Start(); return;
         }
         window.Show(); if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
@@ -87,7 +87,7 @@ public partial class App : Application
         tray = new Forms.NotifyIcon { Icon = new Icon(s, 32, 32), Text = "Sakura Clip", Visible = true };
         tray.MouseClick += (_, a) => { if (a.Button == Forms.MouseButtons.Left) ShowWindow(); else if (a.Button == Forms.MouseButtons.Right) ShowTrayMenu(Recorder.State); };
     }
-    void ShowTrayMenu(RecorderState st) => TrayMenu.Open(st, Settings, ShowWindow, () => Recorder.SaveClip("трей"), () => Recorder.Paused = !Recorder.Paused, Quit);
+    void ShowTrayMenu(RecorderState st) => TrayMenu.Open(st, Settings, ShowWindow, () => Recorder.SaveClip("трей"), () => Recorder.Paused = !Recorder.Paused, () => Quit("из меню у значка"));
     // Меню на мгновение появляется на экране: вид, место и действия
     async void TestTray(string shot)
     {
@@ -110,10 +110,10 @@ public partial class App : Application
         if (t.Length > 60) t = t[..60]; if (tray.Text != t) tray.Text = t;
         TrayMenu.State(s);
     }
-    public void Quit()
+    public void Quit(string why)
     {
-        window?.KeepPlace(); exiting = true; if (tray != null) tray.Visible = false; SystemEvents.SessionSwitch -= OnSession;
-        keys?.Dispose(); Recorder.Dispose(); Auto.Dispose(); Log.Write("Выход"); Shutdown();
+        window?.KeepPlace(); exiting = true; Engine.EngineMontageCancel(); if (tray != null) tray.Visible = false; SystemEvents.SessionSwitch -= OnSession;
+        keys?.Dispose(); Recorder.Dispose(); Auto.Dispose(); Log.Write("Выход " + why); Shutdown();
     }
 
     public static string Version => typeof(App).Assembly.GetName().Version!.ToString(3);

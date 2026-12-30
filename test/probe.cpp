@@ -194,6 +194,16 @@ int Check(int argc, wchar_t** a) {
     return 0;
 }
 
+// Звук дорожки (номер в Media Foundation) как есть: 48 кГц, стерео, 16 бит, каждый сэмпл на своём месте по времени
+int Pcm(const wchar_t* path, const wchar_t* out, int which) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED); check_hresult(MFStartup(MF_VERSION)); com_ptr<IMFSourceReader> r; check_hresult(MFCreateSourceReaderFromURL(path, nullptr, r.put())); check_hresult(r->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE)); int st = -1;
+    for (DWORD i = 0, k = 0; st < 0; i++) { com_ptr<IMFMediaType> n; if (FAILED(r->GetNativeMediaType(i, 0, n.put()))) return 1; GUID g; n->GetMajorType(&g); if (g == MFMediaType_Audio && (int)k++ == which) st = i; }
+    com_ptr<IMFMediaType> t; check_hresult(MFCreateMediaType(t.put())); t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio); t->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM); t->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000); t->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2); t->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+    check_hresult(r->SetStreamSelection(st, TRUE)); check_hresult(r->SetCurrentMediaType(st, nullptr, t.get())); std::vector<int16_t> x;
+    for (;;) { DWORD si, fl; LONGLONG ts; com_ptr<IMFSample> s; check_hresult(r->ReadSample(st, 0, &si, &fl, &ts, s.put())); if (fl & MF_SOURCE_READERF_ENDOFSTREAM) break; if (!s) continue; com_ptr<IMFMediaBuffer> b; s->ConvertToContiguousBuffer(b.put()); BYTE* p; DWORD len; b->Lock(&p, nullptr, &len); size_t at = size_t(std::llround(std::max<LONGLONG>(0, ts) * 48000 / 1e7)) * 2; x.resize(std::max(x.size(), at + len / 2)); memcpy(&x[at], p, len); b->Unlock(); }
+    FILE* f; _wfopen_s(&f, out, L"wb"); fwrite(x.data(), 2, x.size(), f); fclose(f); return 0;
+}
+
 int wmain(int argc, wchar_t** a) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc > 5 && !wcscmp(a[1], L"trim")) {   // probe trim <из> <в> <с, сек> <по, сек> [громкости дорожек: 0,1,0.5] [превью.jpg]
@@ -201,6 +211,7 @@ int wmain(int argc, wchar_t** a) {
         float g[8]{ 1 }; if (argc > 6) { memset(g, 0, sizeof g); int k = 0; for (wchar_t* p = a[6]; *p && k < 8;) { g[k++] = (float)wcstod(p, &p); if (*p == L',') p++; } }
         ULONGLONG t = GetTickCount64(); int32_t hr = f(a[2], a[3], int64_t(_wtof(a[4]) * 1e7), int64_t(_wtof(a[5]) * 1e7), g, 8, argc > 7 ? a[7] : L""); printf("trim hr=0x%08X in %llu ms\n", hr, GetTickCount64() - t); return hr < 0;
     }
+    if (argc > 4 && !wcscmp(a[1], L"pcm")) return Pcm(a[2], a[3], _wtoi(a[4]));
     if (argc > 3 && !wcscmp(a[1], L"keys")) return Keys(a[2], a[3]);
     if (argc > 2 && !wcscmp(a[1], L"tone")) return Tone(_wtoi(a[2]), argc > 3 ? _wtoi(a[3]) : 1500);
     if (argc > 2 && !wcscmp(a[1], L"window")) return FakeGame(_wtoi(a[2]));

@@ -1004,7 +1004,7 @@ API EngineGetStats(EngineStats* st) {
     return S_OK;
 }
 // Первый кадр файла в JPEG: превью для вырезанного клипа
-static void FirstFrame(const wchar_t* path, const wchar_t* jpg, UINT maxWidth) {
+static void FirstFrame(const wchar_t* path, const wchar_t* jpg, UINT maxWidth, int64_t from = 0) {
     com_ptr<IMFAttributes> at; check_hresult(MFCreateAttributes(at.put(), 1)); at->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
     com_ptr<IMFSourceReader> r; check_hresult(MFCreateSourceReaderFromURL(path, at.get(), r.put()));
     const DWORD vs = (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM;
@@ -1014,10 +1014,11 @@ static void FirstFrame(const wchar_t* path, const wchar_t* jpg, UINT maxWidth) {
     UINT32 w, h; check_hresult(MFGetAttributeSize(cur.get(), MF_MT_FRAME_SIZE, &w, &h));
     UINT32 cw = w, ch = h; MFVideoArea area{};
     if (SUCCEEDED(nt->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE, (UINT8*)&area, sizeof area, nullptr)) && area.Area.cx > 0 && area.Area.cy > 0) { cw = std::min<UINT32>(w, area.Area.cx); ch = std::min<UINT32>(h, area.Area.cy); }
+    if (from > 0) { PROPVARIANT p; PropVariantInit(&p); p.vt = VT_I8; p.hVal.QuadPart = from; r->SetCurrentPosition(GUID_NULL, p); }
     for (int i = 0; i < 200; i++) {
         DWORD si, fl; LONGLONG ts; com_ptr<IMFSample> s; check_hresult(r->ReadSample(vs, 0, &si, &fl, &ts, s.put()));
         if (fl & MF_SOURCE_READERF_ENDOFSTREAM) break;
-        if (!s) continue;
+        if (!s || (ts < from && i < 150)) continue;   // перемотка встаёт на опорный кадр, нужный чуть дальше
         com_ptr<IMFMediaBuffer> b; check_hresult(s->ConvertToContiguousBuffer(b.put())); BYTE* p; DWORD len; check_hresult(b->Lock(&p, nullptr, &len));
         HRESULT hr = S_OK; try { if (len >= w * h * 4) SavePixels(p, w * 4, cw, ch, jpg, maxWidth, true); } catch (winrt::hresult_error const& e) { hr = e.code(); }
         b->Unlock(); check_hresult(hr); return;
@@ -1132,6 +1133,20 @@ API EnginePlayerPlay(int64_t t) { std::lock_guard l(g_plm); if (g_pl) g_pl->Play
 API EnginePlayerPause() { std::lock_guard l(g_plm); if (g_pl) g_pl->Pause(); return S_OK; }
 API EnginePlayerSync(int64_t t, int64_t* audio) { std::lock_guard l(g_plm); if (g_pl) { g_pl->Sync(t); if (audio) *audio = g_pl->pos * 10000000 / kRate; } return S_OK; }
 
+// Кадр как текстура. Если видеокарта этот формат не раскодирует, его раскодировал процессор: тогда кадр переносится на неё отсюда
+static com_ptr<ID3D11Texture2D> FrameTexture(ID3D11Device* dev, ID3D11DeviceContext* ctx, IMFSample* s, UINT w, UINT h, UINT& idx) {
+    com_ptr<IMFMediaBuffer> b; check_hresult(s->GetBufferByIndex(0, b.put())); com_ptr<ID3D11Texture2D> tex; idx = 0;
+    if (auto db = b.try_as<IMFDXGIBuffer>()) { check_hresult(db->GetResource(IID_PPV_ARGS(tex.put()))); db->GetSubresourceIndex(&idx); return tex; }
+    b = nullptr; check_hresult(s->ConvertToContiguousBuffer(b.put())); w = (w + 1) & ~1u; h = (h + 1) & ~1u;
+    D3D11_TEXTURE2D_DESC d{}; d.Width = w; d.Height = h; d.MipLevels = d.ArraySize = 1; d.Format = DXGI_FORMAT_NV12; d.SampleDesc.Count = 1; d.BindFlags = D3D11_BIND_DECODER; check_hresult(dev->CreateTexture2D(&d, nullptr, tex.put()));
+    if (auto b2 = b.try_as<IMF2DBuffer>()) { BYTE* p; LONG pitch; check_hresult(b2->Lock2D(&p, &pitch)); ctx->UpdateSubresource(tex.get(), 0, nullptr, p, UINT(std::abs(pitch)), 0); b2->Unlock2D(); }
+    else { BYTE* p; DWORD len; check_hresult(b->Lock(&p, nullptr, &len)); if (len >= w * h * 3 / 2) ctx->UpdateSubresource(tex.get(), 0, nullptr, p, w, 0); b->Unlock(); }
+    return tex;
+}
+// Видео с телефона бывает записано боком: в файле отмечено, на сколько его повернуть
+static int RotationOf(IMFMediaType* t) { UINT32 r = 0; t->GetUINT32(MF_MT_VIDEO_ROTATION, &r); return int(r / 90 % 4); }   // четверти оборота
+static void SetRotation(ID3D11VideoContext* c, ID3D11VideoProcessor* vp, int q) { c->VideoProcessorSetStreamRotation(vp, 0, q != 0, D3D11_VIDEO_PROCESSOR_ROTATION(q)); }
+
 // ---------------------------------------------------------------- показ видео
 // Свой, потому что плеер Windows выполняет каждую перемотку по очереди: пока тянешь ползунок, их копятся десятки.
 // Здесь важна только последняя. Кадр уже уменьшен под окно, программе остаётся его скопировать. Звук (g_pl) идёт следом за видео
@@ -1139,7 +1154,7 @@ static void SoundAt(int64_t t, bool go) { std::lock_guard l(g_plm); if (!g_pl) r
 struct Video {
     com_ptr<ID3D11Device> dev; com_ptr<ID3D11DeviceContext> ctx; com_ptr<ID3D11VideoDevice> vdev; com_ptr<ID3D11VideoContext1> vctx; com_ptr<IMFDXGIDeviceManager> mgr; com_ptr<IMFSourceReader> r; DWORD vs = 0;
     com_ptr<ID3D11VideoProcessorEnumerator> vpe; com_ptr<ID3D11VideoProcessor> vp; com_ptr<ID3D11Texture2D> rt, st; UINT vpW = 0, vpH = 0; int rw = 0, rh = 0;
-    int w = 0, h = 0; int64_t dur = 0;
+    int w = 0, h = 0, cw = 0, ch = 0, rot = 0; UINT32 fullW = 0, fullH = 0; int64_t dur = 0;   // w, h: как видно; cw, ch: как лежит в файле
     std::thread th; std::mutex m; std::condition_variable cv; bool quit = false, play = false, seek = false, resize = false; int64_t seekTo = 0; int vw = 0, vh = 0;
     std::atomic<int64_t> pos{ 0 }; std::atomic<bool> ended{ false }; std::atomic<int> fail{ 0 };
     std::mutex fm; std::vector<uint8_t> front; int fw = 0, fh = 0; int serial = 0;
@@ -1154,6 +1169,7 @@ struct Video {
         UINT32 fw0, fh0; check_hresult(MFGetAttributeSize(nt.get(), MF_MT_FRAME_SIZE, &fw0, &fh0)); w = fw0; h = fh0; MFVideoArea area{};
         if (SUCCEEDED(nt->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE, (UINT8*)&area, sizeof area, nullptr)) && area.Area.cx > 0 && area.Area.cy > 0) { w = std::min<int>(w, area.Area.cx); h = std::min<int>(h, area.Area.cy); }
         PROPVARIANT v; PropVariantInit(&v); if (SUCCEEDED(r->GetPresentationAttribute((DWORD)MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &v))) dur = (int64_t)v.uhVal.QuadPart; PropVariantClear(&v);
+        cw = w; ch = h; rot = RotationOf(nt.get()); if (rot & 1) std::swap(w, h); fullW = fw0; fullH = fh0; { com_ptr<IMFMediaType> now; if (SUCCEEDED(r->GetCurrentMediaType(vs, now.put()))) MFGetAttributeSize(now.get(), MF_MT_FRAME_SIZE, &fullW, &fullH); }
         vw = w; vh = h; Go(0);   // первый кадр сразу: заодно видно, справляется ли эта видеокарта
     }
     void Start() { th = std::thread([this] { ComInit ci; try { Run(); } catch (winrt::hresult_error const& e) { fail = e.code(); } catch (...) { fail = E_FAIL; } if (fail) SoundAt(0, false); }); }
@@ -1173,7 +1189,7 @@ struct Video {
     }
     void Show() {   // показать кадр shown в нужном размере
         int tw, thh; { std::lock_guard l(m); tw = vw; thh = vh; resize = false; } if (!shown) return;
-        com_ptr<IMFMediaBuffer> b; check_hresult(shown.s->GetBufferByIndex(0, b.put())); auto db = b.as<IMFDXGIBuffer>(); com_ptr<ID3D11Texture2D> tex; check_hresult(db->GetResource(IID_PPV_ARGS(tex.put()))); UINT idx = 0; db->GetSubresourceIndex(&idx); D3D11_TEXTURE2D_DESC sd; tex->GetDesc(&sd);
+        UINT idx = 0; auto tex = FrameTexture(dev.get(), ctx.get(), shown.s.get(), fullW, fullH, idx); D3D11_TEXTURE2D_DESC sd; tex->GetDesc(&sd);
         if (!vp || vpW != sd.Width || vpH != sd.Height || rw != tw || rh != thh) {
             vp = nullptr; vpe = nullptr; rt = nullptr; st = nullptr; D3D11_VIDEO_PROCESSOR_CONTENT_DESC cd{}; cd.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE; cd.InputFrameRate = cd.OutputFrameRate = { 60, 1 }; cd.InputWidth = sd.Width; cd.InputHeight = sd.Height; cd.OutputWidth = tw; cd.OutputHeight = thh; cd.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
             check_hresult(vdev->CreateVideoProcessorEnumerator(&cd, vpe.put())); check_hresult(vdev->CreateVideoProcessor(vpe.get(), 0, vp.put()));
@@ -1181,7 +1197,7 @@ struct Video {
             D3D11_TEXTURE2D_DESC d{}; d.Width = tw; d.Height = thh; d.MipLevels = d.ArraySize = 1; d.Format = DXGI_FORMAT_B8G8R8A8_UNORM; d.SampleDesc.Count = 1; d.BindFlags = D3D11_BIND_RENDER_TARGET; check_hresult(dev->CreateTexture2D(&d, nullptr, rt.put()));
             d.BindFlags = 0; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; check_hresult(dev->CreateTexture2D(&d, nullptr, st.put())); vpW = sd.Width; vpH = sd.Height; rw = tw; rh = thh;
         }
-        RECT sr{ 0, 0, w, h }, dr{ 0, 0, tw, thh }; vctx->VideoProcessorSetStreamSourceRect(vp.get(), 0, TRUE, &sr); vctx->VideoProcessorSetStreamDestRect(vp.get(), 0, TRUE, &dr); vctx->VideoProcessorSetOutputTargetRect(vp.get(), TRUE, &dr);
+        RECT sr{ 0, 0, cw, ch }, dr{ 0, 0, tw, thh }; SetRotation(vctx.get(), vp.get(), rot); vctx->VideoProcessorSetStreamSourceRect(vp.get(), 0, TRUE, &sr); vctx->VideoProcessorSetStreamDestRect(vp.get(), 0, TRUE, &dr); vctx->VideoProcessorSetOutputTargetRect(vp.get(), TRUE, &dr);
         D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC iv{}; iv.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D; iv.Texture2D.ArraySlice = idx; com_ptr<ID3D11VideoProcessorInputView> in; check_hresult(vdev->CreateVideoProcessorInputView(tex.get(), vpe.get(), &iv, in.put()));
         D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ov{}; ov.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D; com_ptr<ID3D11VideoProcessorOutputView> out; check_hresult(vdev->CreateVideoProcessorOutputView(rt.get(), vpe.get(), &ov, out.put()));
         D3D11_VIDEO_PROCESSOR_STREAM ps{}; ps.Enable = TRUE; ps.pInputSurface = in.get(); check_hresult(vctx->VideoProcessorBlt(vp.get(), out.get(), 0, 1, &ps)); ctx->CopyResource(st.get(), rt.get());
@@ -1294,6 +1310,133 @@ API EngineTrim(const wchar_t* src, const wchar_t* dst, int64_t from, int64_t to,
         if (t0 < 0) winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_NO_DATA));
         sound(last); check_hresult(w->Finalize()); w = nullptr; r = nullptr;
         if (thumb && *thumb) try { FirstFrame(dst, thumb, 480); } catch (...) {}
+    });
+}
+// ---------------------------------------------------------------- монтаж
+// Склеивает куски разных файлов в одно видео: каждый кадр приводится к общему размеру и частоте, звук к одной дорожке.
+// Раскодирует, масштабирует и сжимает видеокарта
+struct MontagePiece { const wchar_t* path; int64_t from, to; int32_t image; float gains[8]; };   // image: картинка, показывается (to - from)
+struct MontageConfig { int32_t width, height, fps, bitrateKbps, codec; };
+static std::atomic<int64_t> g_mDone{ 0 }, g_mTotal{ 0 }; static std::atomic<bool> g_mStop{ false }; static std::atomic<int> g_mPiece{ 0 }; static std::mutex g_mm;
+
+// Картинка в BGRA, повёрнутая как снято, не больше заданного размера
+static std::vector<uint8_t> LoadImage32(const wchar_t* path, UINT maxW, UINT maxH, UINT& w, UINT& h) {
+    auto wic = winrt::create_instance<IWICImagingFactory>(CLSID_WICImagingFactory); com_ptr<IWICBitmapDecoder> d; check_hresult(wic->CreateDecoderFromFilename(path, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, d.put()));
+    com_ptr<IWICBitmapFrameDecode> f; check_hresult(d->GetFrame(0, f.put())); com_ptr<IWICBitmapSource> src = f.as<IWICBitmapSource>(); int turn = 0;
+    com_ptr<IWICMetadataQueryReader> q; if (SUCCEEDED(f->GetMetadataQueryReader(q.put()))) { PROPVARIANT v; PropVariantInit(&v); if (SUCCEEDED(q->GetMetadataByName(L"/app1/ifd/{ushort=274}", &v)) && v.vt == VT_UI2) turn = v.uiVal == 3 ? 2 : v.uiVal == 6 ? 1 : v.uiVal == 8 ? 3 : 0; PropVariantClear(&v); }
+    if (turn & 1) std::swap(maxW, maxH);
+    check_hresult(src->GetSize(&w, &h)); if (double k = std::min(maxW / (double)w, maxH / (double)h); k < 1) { com_ptr<IWICBitmapScaler> sc; check_hresult(wic->CreateBitmapScaler(sc.put())); check_hresult(sc->Initialize(src.get(), std::max(2u, UINT(w * k)), std::max(2u, UINT(h * k)), WICBitmapInterpolationModeFant)); src = sc.as<IWICBitmapSource>(); }
+    com_ptr<IWICFormatConverter> fc; check_hresult(wic->CreateFormatConverter(fc.put())); check_hresult(fc->Initialize(src.get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)); src = fc.as<IWICBitmapSource>();
+    if (turn) { com_ptr<IWICBitmap> bm; check_hresult(wic->CreateBitmapFromSource(src.get(), WICBitmapCacheOnLoad, bm.put())); com_ptr<IWICBitmapFlipRotator> fr; check_hresult(wic->CreateBitmapFlipRotator(fr.put())); check_hresult(fr->Initialize(bm.get(), WICBitmapTransformOptions(turn))); src = fr.as<IWICBitmapSource>(); }
+    check_hresult(src->GetSize(&w, &h)); std::vector<uint8_t> px(size_t(w) * h * 4); check_hresult(src->CopyPixels(nullptr, w * 4, (UINT)px.size(), px.data())); return px;
+}
+struct MontageJob {
+    MontageConfig c; com_ptr<ID3D11Device> dev; com_ptr<ID3D11DeviceContext> ctx; com_ptr<ID3D11VideoDevice> vdev; com_ptr<ID3D11VideoContext1> vctx; com_ptr<IMFDXGIDeviceManager> mgr;
+    com_ptr<ID3D11VideoProcessorEnumerator> vpe; com_ptr<ID3D11VideoProcessor> vp; UINT vpW = 0, vpH = 0; int vpRgb = -1, vpRot = -1;
+    com_ptr<IMFSinkWriter> w; com_ptr<IMFVideoSampleAllocatorEx> alloc; DWORD vo = 0, ao = 0; int64_t frame = 0, sound = 0;
+
+    struct Pic { com_ptr<IMFSample> s; int64_t t = 0; };
+    struct Source { com_ptr<IMFSourceReader> r; DWORD vs = 0; UINT32 fullW = 0, fullH = 0; int cw = 0, ch = 0, rot = 0; int64_t dur = 0; Pic cur, next; bool eof = false; };
+
+    void Init(const wchar_t* dst) {
+        EnsureMf(); auto e = PickEncoder(c.codec); dev = MakeDevice(e.adapter.get()); dev->GetImmediateContext(ctx.put()); vdev = dev.as<ID3D11VideoDevice>(); vctx = ctx.as<ID3D11VideoContext1>(); UINT tok; check_hresult(MFCreateDXGIDeviceManager(&tok, mgr.put())); check_hresult(mgr->ResetDevice(dev.get(), tok));
+        com_ptr<IMFAttributes> at; check_hresult(MFCreateAttributes(at.put(), 4)); at->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE); at->SetUnknown(MF_SINK_WRITER_D3D_MANAGER, mgr.get()); at->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);
+        check_hresult(MFCreateSinkWriterFromURL(dst, nullptr, at.get(), w.put()));
+        auto common = [&](IMFMediaType* t) {
+            t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video); MFSetAttributeSize(t, MF_MT_FRAME_SIZE, c.width, c.height); MFSetAttributeRatio(t, MF_MT_FRAME_RATE, c.fps, 1); MFSetAttributeRatio(t, MF_MT_PIXEL_ASPECT_RATIO, 1, 1); t->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+            t->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709); t->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709); t->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709); t->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
+        };
+        com_ptr<IMFMediaType> o, i, a; check_hresult(MFCreateMediaType(o.put())); common(o.get()); o->SetGUID(MF_MT_SUBTYPE, e.codec == 0 ? MFVideoFormat_HEVC : MFVideoFormat_H264); o->SetUINT32(MF_MT_AVG_BITRATE, c.bitrateKbps * 1000); o->SetUINT32(MF_MT_MPEG2_PROFILE, e.codec == 0 ? eAVEncH265VProfile_Main_420_8 : eAVEncH264VProfile_High);
+        check_hresult(w->AddStream(o.get(), &vo)); check_hresult(MFCreateMediaType(i.put())); common(i.get()); i->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
+        com_ptr<IMFAttributes> ep; check_hresult(MFCreateAttributes(ep.put(), 4)); ep->SetUINT32(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_PeakConstrainedVBR); ep->SetUINT32(CODECAPI_AVEncCommonMeanBitRate, c.bitrateKbps * 1000); ep->SetUINT32(CODECAPI_AVEncCommonMaxBitRate, c.bitrateKbps * 1500); ep->SetUINT32(CODECAPI_AVEncMPVGOPSize, c.fps * 2);
+        if (FAILED(w->SetInputMediaType(vo, i.get(), ep.get()))) check_hresult(w->SetInputMediaType(vo, i.get(), nullptr));
+        check_hresult(MFCreateMediaType(a.put())); a->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio); a->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_AAC); a->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, kRate); a->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2); a->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16); a->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24000);
+        check_hresult(w->AddStream(a.get(), &ao)); check_hresult(w->SetInputMediaType(ao, PcmType().get(), nullptr)); check_hresult(w->BeginWriting());
+        check_hresult(MFCreateVideoSampleAllocatorEx(IID_PPV_ARGS(alloc.put()))); check_hresult(alloc->SetDirectXManager(mgr.get())); com_ptr<IMFAttributes> aa; check_hresult(MFCreateAttributes(aa.put(), 2)); aa->SetUINT32(MF_SA_D3D11_USAGE, D3D11_USAGE_DEFAULT); aa->SetUINT32(MF_SA_D3D11_BINDFLAGS, D3D11_BIND_RENDER_TARGET | D3D11_BIND_VIDEO_ENCODER);
+        if (FAILED(alloc->InitializeSampleAllocatorEx(4, 24, aa.get(), i.get()))) { aa->SetUINT32(MF_SA_D3D11_BINDFLAGS, D3D11_BIND_RENDER_TARGET); check_hresult(alloc->InitializeSampleAllocatorEx(4, 24, aa.get(), i.get())); }
+    }
+    void Open(Source& s, const wchar_t* path, int64_t from) {
+        com_ptr<IMFAttributes> at; check_hresult(MFCreateAttributes(at.put(), 2)); at->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, mgr.get()); at->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+        check_hresult(MFCreateSourceReaderFromURL(path, at.get(), s.r.put())); check_hresult(s.r->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE)); com_ptr<IMFMediaType> nt, o, now;
+        for (auto& x : Streams(s.r.get())) if (x.video && !nt) { s.vs = x.in; nt = x.type; } if (!nt) winrt::throw_hresult(MF_E_INVALIDMEDIATYPE);
+        check_hresult(s.r->SetStreamSelection(s.vs, TRUE)); check_hresult(MFCreateMediaType(o.put())); o->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video); o->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12); check_hresult(s.r->SetCurrentMediaType(s.vs, nullptr, o.get()));
+        UINT32 fw, fh; check_hresult(MFGetAttributeSize(nt.get(), MF_MT_FRAME_SIZE, &fw, &fh)); s.cw = fw; s.ch = fh; s.fullW = fw; s.fullH = fh; if (SUCCEEDED(s.r->GetCurrentMediaType(s.vs, now.put()))) MFGetAttributeSize(now.get(), MF_MT_FRAME_SIZE, &s.fullW, &s.fullH); MFVideoArea area{};
+        if (SUCCEEDED(nt->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE, (UINT8*)&area, sizeof area, nullptr)) && area.Area.cx > 0 && area.Area.cy > 0) { s.cw = std::min<int>(s.cw, area.Area.cx); s.ch = std::min<int>(s.ch, area.Area.cy); }
+        s.rot = RotationOf(nt.get()); PROPVARIANT p; PropVariantInit(&p); if (from > 0) { p.vt = VT_I8; p.hVal.QuadPart = from; check_hresult(s.r->SetCurrentPosition(GUID_NULL, p)); }
+        s.cur = Read(s); if (!s.cur.s) winrt::throw_hresult(MF_E_END_OF_STREAM); s.next = Read(s);
+    }
+    Pic Read(Source& s) {
+        while (!s.eof) { DWORD si, fl; LONGLONG t; com_ptr<IMFSample> x; check_hresult(s.r->ReadSample(s.vs, 0, &si, &fl, &t, x.put())); if (fl & MF_SOURCE_READERF_ERROR) winrt::throw_hresult(E_FAIL); if (fl & MF_SOURCE_READERF_ENDOFSTREAM) { s.eof = true; break; } if (x) return { x, t }; }
+        return {};
+    }
+    // Кадр в общий размер; лишнее место остаётся чёрным
+    void Blit(ID3D11Texture2D* src, UINT idx, int cw, int ch, int rot, bool rgb, ID3D11Texture2D* dst, UINT di) {
+        D3D11_TEXTURE2D_DESC sd; src->GetDesc(&sd);
+        if (!vp || vpW != sd.Width || vpH != sd.Height || vpRgb != (int)rgb || vpRot != rot) {
+            vp = nullptr; vpe = nullptr; D3D11_VIDEO_PROCESSOR_CONTENT_DESC cd{}; cd.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE; cd.InputFrameRate = cd.OutputFrameRate = { (UINT)c.fps, 1 }; cd.InputWidth = sd.Width; cd.InputHeight = sd.Height; cd.OutputWidth = c.width; cd.OutputHeight = c.height; cd.Usage = D3D11_VIDEO_USAGE_OPTIMAL_QUALITY;
+            check_hresult(vdev->CreateVideoProcessorEnumerator(&cd, vpe.put())); check_hresult(vdev->CreateVideoProcessor(vpe.get(), 0, vp.put())); vctx->VideoProcessorSetStreamColorSpace1(vp.get(), 0, rgb ? DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709); vctx->VideoProcessorSetOutputColorSpace1(vp.get(), DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
+            vctx->VideoProcessorSetStreamAutoProcessingMode(vp.get(), 0, FALSE); D3D11_VIDEO_COLOR black{}; black.YCbCr = { 16 / 255.f, 0.5f, 0.5f, 1.f }; vctx->VideoProcessorSetOutputBackgroundColor(vp.get(), TRUE, &black); SetRotation(vctx.get(), vp.get(), rot); vpW = sd.Width; vpH = sd.Height; vpRgb = rgb; vpRot = rot;
+        }
+        int sw = rot & 1 ? ch : cw, sh = rot & 1 ? cw : ch; double k = std::min(c.width / (double)sw, c.height / (double)sh); LONG dw = std::min<LONG>(c.width, (LONG)std::lround(sw * k)) & ~1, dh = std::min<LONG>(c.height, (LONG)std::lround(sh * k)) & ~1; if (c.width - dw < 8) dw = c.width; if (c.height - dh < 8) dh = c.height; LONG x = ((c.width - dw) / 2) & ~1, y = ((c.height - dh) / 2) & ~1;
+        RECT sr{ 0, 0, cw, ch }, dr{ x, y, x + dw, y + dh }, full{ 0, 0, c.width, c.height }; vctx->VideoProcessorSetStreamSourceRect(vp.get(), 0, TRUE, &sr); vctx->VideoProcessorSetStreamDestRect(vp.get(), 0, TRUE, &dr); vctx->VideoProcessorSetOutputTargetRect(vp.get(), TRUE, &full);
+        D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC iv{}; iv.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D; iv.Texture2D.ArraySlice = idx; com_ptr<ID3D11VideoProcessorInputView> in; check_hresult(vdev->CreateVideoProcessorInputView(src, vpe.get(), &iv, in.put()));
+        D3D11_TEXTURE2D_DESC dd; dst->GetDesc(&dd); D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ov{}; if (dd.ArraySize > 1) { ov.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2DARRAY; ov.Texture2DArray.FirstArraySlice = di; ov.Texture2DArray.ArraySize = 1; } else ov.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+        com_ptr<ID3D11VideoProcessorOutputView> out; check_hresult(vdev->CreateVideoProcessorOutputView(dst, vpe.get(), &ov, out.put())); D3D11_VIDEO_PROCESSOR_STREAM st{}; st.Enable = TRUE; st.pInputSurface = in.get(); check_hresult(vctx->VideoProcessorBlt(vp.get(), out.get(), 0, 1, &st));
+    }
+    void Put(ID3D11Texture2D* src, UINT idx, int cw, int ch, int rot, bool rgb) {
+        com_ptr<IMFSample> s; for (int i = 0;; i++) { HRESULT hr = alloc->AllocateSample(s.put()); if (hr == S_OK) break; if (hr != MF_E_SAMPLEALLOCATOR_EMPTY || i > 20000 || g_mStop) check_hresult(FAILED(hr) ? hr : E_FAIL); Sleep(1); }   // кодировщик ещё держит прошлые кадры
+        com_ptr<IMFMediaBuffer> b; check_hresult(s->GetBufferByIndex(0, b.put())); auto db = b.as<IMFDXGIBuffer>(); com_ptr<ID3D11Texture2D> dst; check_hresult(db->GetResource(IID_PPV_ARGS(dst.put()))); UINT di = 0; db->GetSubresourceIndex(&di); Blit(src, idx, cw, ch, rot, rgb, dst.get(), di);
+        if (auto b2 = b.try_as<IMF2DBuffer>()) { DWORD len; if (SUCCEEDED(b2->GetContiguousLength(&len))) b->SetCurrentLength(len); }
+        int64_t t = frame * 10000000 / c.fps; s->SetSampleTime(t); s->SetSampleDuration((frame + 1) * 10000000 / c.fps - t); check_hresult(w->WriteSample(vo, s.get())); frame++;
+    }
+    void Sound(MixReader* mr, const Gains& g, int64_t until, int64_t end) {   // звук до этого сэмпла; в самом конце куска быстро стихает, чтобы не щёлкало
+        while (sound < until) {
+            int64_t k = std::min<int64_t>(kRate / 10, until - sound); std::vector<int16_t> x = mr ? mr->Read(k, g) : std::vector<int16_t>(size_t(k) * 2, 0);
+            for (int64_t f = std::max<int64_t>(0, end - 480 - sound); f < k; f++) { float q = std::clamp((end - sound - f) / 480.f, 0.f, 1.f); x[f * 2] = int16_t(x[f * 2] * q); x[f * 2 + 1] = int16_t(x[f * 2 + 1] * q); }
+            com_ptr<IMFMediaBuffer> b; check_hresult(MFCreateMemoryBuffer(DWORD(k * 4), b.put())); BYTE* p; check_hresult(b->Lock(&p, nullptr, nullptr)); memcpy(p, x.data(), size_t(k) * 4); b->Unlock(); b->SetCurrentLength(DWORD(k * 4));
+            com_ptr<IMFSample> s; check_hresult(MFCreateSample(s.put())); s->AddBuffer(b.get()); s->SetSampleTime(sound * 10000000 / kRate); s->SetSampleDuration(k * 10000000 / kRate); check_hresult(w->WriteSample(ao, s.get())); sound += k;
+        }
+    }
+    void Run(const MontagePiece* ps, int n) {
+        for (int i = 0; i < n; i++) {
+            const auto& p = ps[i]; g_mPiece = i; const int64_t count = std::max<int64_t>(1, std::llround((p.to - p.from) * (double)c.fps / 1e7)), first = frame, endSound = (first + count) * kRate / c.fps; const Gains g = ToGains(p.gains, 8);
+            Source s; com_ptr<ID3D11Texture2D> pic; UINT pw = 0, ph = 0; std::unique_ptr<MixReader> mr;
+            if (p.image) {
+                auto px = LoadImage32(p.path, 4096, 4096, pw, ph); D3D11_TEXTURE2D_DESC d{}; d.Width = pw; d.Height = ph; d.MipLevels = d.ArraySize = 1; d.Format = DXGI_FORMAT_B8G8R8A8_UNORM; d.SampleDesc.Count = 1; d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE; D3D11_SUBRESOURCE_DATA sd{ px.data(), pw * 4, 0 }; check_hresult(dev->CreateTexture2D(&d, &sd, pic.put()));
+            } else {
+                Open(s, p.path, p.from); bool heard = false; for (float q : g) heard |= q > 0.004f;
+                if (heard) try { mr = std::make_unique<MixReader>(); mr->Open(p.path); if (mr->ins.empty()) mr = nullptr; else mr->Seek(p.from * kRate / 10000000); } catch (winrt::hresult_error const&) { mr = nullptr; }   // звука нет или он в неизвестном формате: кусок останется без него
+            }
+            for (int64_t k = 0; k < count; k++) {
+                if (g_mStop) winrt::throw_hresult(E_ABORT);
+                if (pic) Put(pic.get(), 0, pw, ph, 0, true);
+                else {
+                    int64_t t = p.from + k * 10000000 / c.fps + 40000; while (s.next.s && s.next.t <= t) { s.cur = std::move(s.next); s.next = Read(s); }
+                    UINT idx; auto tex = FrameTexture(dev.get(), ctx.get(), s.cur.s.get(), s.fullW, s.fullH, idx); Put(tex.get(), idx, s.cw, s.ch, s.rot, false);
+                }
+                Sound(mr.get(), g, frame * kRate / c.fps, endSound); g_mDone = frame;
+            }
+        }
+    }
+};
+API EngineMontage(const MontagePiece* ps, int32_t n, const MontageConfig* cfg, const wchar_t* dst, const wchar_t* thumb) {
+    return Api([&] {
+        std::unique_lock one(g_mm, std::try_to_lock); if (!one) winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_BUSY)); g_mStop = false; g_mDone = 0; int64_t total = 0; for (int i = 0; i < n; i++) total += std::max<int64_t>(1, std::llround((ps[i].to - ps[i].from) * (double)cfg->fps / 1e7)); g_mTotal = total; if (!total) winrt::throw_hresult(E_INVALIDARG);
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); struct Back { ~Back() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL); } } back;
+        { MontageJob j{ *cfg }; j.Init(dst); j.Run(ps, n); check_hresult(j.w->Finalize()); }
+        if (thumb && *thumb) try { FirstFrame(dst, thumb, 480); } catch (...) {}
+    });
+}
+API EngineMontageState(int64_t* done, int64_t* total, int32_t* piece) { *done = g_mDone; *total = g_mTotal; *piece = g_mPiece; return S_OK; }
+API EngineMontageCancel() { g_mStop = true; return S_OK; }
+// Что это за файл: размер, длина, есть ли звук. Заодно превью с середины, если указан путь
+API EngineProbe(const wchar_t* path, int32_t image, const wchar_t* jpg, int32_t* w, int32_t* h, int64_t* dur, int32_t* audio) {
+    return Api([&] {
+        *w = *h = *audio = 0; *dur = 0;
+        if (image) { UINT a, b; auto px = LoadImage32(path, 960, 960, a, b); *w = a; *h = b; if (jpg && *jpg) SavePixels(px.data(), a * 4, a, b, jpg, 480, true); return; }
+        EnsureMf(); com_ptr<IMFSourceReader> r; check_hresult(MFCreateSourceReaderFromURL(path, nullptr, r.put())); com_ptr<IMFMediaType> v; for (auto& s : Streams(r.get())) if (!s.video) ++*audio; else if (!v) v = s.type; if (!v) winrt::throw_hresult(MF_E_INVALIDMEDIATYPE);
+        UINT32 a, b; check_hresult(MFGetAttributeSize(v.get(), MF_MT_FRAME_SIZE, &a, &b)); MFVideoArea area{}; if (SUCCEEDED(v->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE, (UINT8*)&area, sizeof area, nullptr)) && area.Area.cx > 0 && area.Area.cy > 0) { a = std::min<UINT32>(a, area.Area.cx); b = std::min<UINT32>(b, area.Area.cy); } if (RotationOf(v.get()) & 1) std::swap(a, b); *w = a; *h = b; PROPVARIANT p; PropVariantInit(&p); if (SUCCEEDED(r->GetPresentationAttribute((DWORD)MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &p))) *dur = (int64_t)p.uhVal.QuadPart; PropVariantClear(&p); r = nullptr;
+        if (jpg && *jpg) FirstFrame(path, jpg, 480, *dur / 3);
     });
 }
 // Список микрофонов: строки "id\tимя\n"

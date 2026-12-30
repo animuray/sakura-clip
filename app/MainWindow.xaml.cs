@@ -28,6 +28,7 @@ public partial class MainWindow : Window
         InitializeComponent(); if (Environment.GetEnvironmentVariable("SAKURACLIP_NOREC") != null) Volume.Value = 0;
         SetView.Changed += Labels; Labels();
         SeekMarks.Picked += t => { Jump(t); resume = false; if (!playing) Toggle(); }; TrimMarks.Picked += t => { Jump(t); Bar.Position = t; resume = false; };
+        MontView.Ask = (t, x, ok, go) => Ask(t, x, null, ok, null, _ => go()); MontView.DeleteClips = Delete; MontView.Loud = () => Volume.Value; MontView.Changed += MontCount;
         MeView.Crop = Crop; MeView.Changed += Me; MeView.ShowAll += () => Home_Click(this, new()); MeView.Play += (i, list) => { view = list; Library.GroupByDay(view); OpenItem(i); }; Me();
         SliderDrag.Started += Grab; SliderDrag.Ended += LetGo; System.ComponentModel.DependencyPropertyDescriptor.FromProperty(Popup.IsOpenProperty, typeof(Popup)).AddValueChanged(DatePop, (_, _) => { if (!DatePop.IsOpen) dateShut = DateTime.UtcNow; });
         Bar.Changed += TrimMoved; Bar.Seeked += t => { Jump(t); resume = false; }; Bar.Grabbed += () => { if (playing) Toggle(); };
@@ -35,7 +36,7 @@ public partial class MainWindow : Window
         Video.Failed += m => { Log.Write("Видео не открылось: " + m); clock.Stop(); Controls.Visibility = Visibility.Collapsed; PlayFail.Visibility = Visibility.Visible; };
         Activated += (_, _) => Petals.Run(true); Deactivated += (_, _) => { Petals.Run(false); SetView.EndPick(); };
         StateChanged += (_, _) => Root.Margin = new(WindowState == WindowState.Maximized ? 7 : 0);
-        IsVisibleChanged += (_, _) => { if (!IsVisible && open != null) CloseItem(); };
+        IsVisibleChanged += (_, _) => { if (!IsVisible && open != null) CloseItem(); if (!IsVisible) MontView.Leave(); else if (MontOn && open == null) MontView.Enter(all); };
         // Обычный щелчок куда угодно снимает выделение: выбирают клипы через Ctrl или Shift
         PreviewMouseLeftButtonUp += (_, e) => { if (Cards.SelectedItems.Count > 0 && Keyboard.Modifiers == ModifierKeys.None && !Inside<ButtonBase>(e.OriginalSource) && !Inside<ScrollBar>(e.OriginalSource)) Dispatcher.BeginInvoke(Cards.UnselectAll); };
         PreviewKeyDown += OnKey; SizeChanged += (_, _) => { Fit(); DrawDisk(); keep.Stop(); keep.Start(); }; LocationChanged += (_, _) => { keep.Stop(); keep.Start(); };
@@ -97,7 +98,7 @@ public partial class MainWindow : Window
         Look.SetCompact(this, c); SideCol.Width = new(c ? 66 : 252); SideScroll.VerticalScrollBarVisibility = c ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Auto; LogoText.Visibility = DiskBlock.Visibility = AlbumsTitle.Visibility = V(!c); GamesTitle.Visibility = V(!c && GamesList.Children.Count > 0);
         StateBox.Width = c ? 104 : 172; StateTime.Visibility = V(!t); PauseBtn.Visibility = V(!t); ClipText.Visibility = ShotText.Visibility = V(!c); ShotBtn.Visibility = V(w >= 580); Pill.Margin = new(0, 0, c ? 6 : 18, 0);
         FolderBtn.Content = "Открыть папку"; FolderBtn.Visibility = V(!c && album == null); Query.Width = t ? 170 : c ? 210 : 270; PageTitle.FontSize = t ? 20 : 25;
-        VolumeIcon.Visibility = Volume.Visibility = V(!t); TrimWord.Visibility = V(!t); PTime.Width = t ? 88 : 106; SetView.Fit(c); MeView.Fit(w - SideCol.Width.Value - 48);
+        VolumeIcon.Visibility = Volume.Visibility = V(!t); TrimWord.Visibility = V(!t); PTime.Width = t ? 88 : 106; SetView.Fit(c); MontView.Fit(w - SideCol.Width.Value - 48); MeView.Fit(w - SideCol.Width.Value - 48);
         // микшеру рядом тесно: пусть лежит поверх видео
         Grid.SetColumn(MixerBox, c ? 0 : 1); MixerBox.HorizontalAlignment = c ? HorizontalAlignment.Right : HorizontalAlignment.Stretch; MixerBox.Margin = c ? new(10) : new(14, 0, 0, 0); MixerBox.Background = B(c ? "Solid" : "Card");
     }
@@ -105,9 +106,14 @@ public partial class MainWindow : Window
     // Какая страница видна, когда клип не открыт
     void Pages()
     {
-        bool set = NavSet.IsChecked == true, me = NavMe.IsChecked == true; SetView.Visibility = set ? Visibility.Visible : Visibility.Collapsed; MeView.Visibility = me ? Visibility.Visible : Visibility.Collapsed; LibraryView.Visibility = set || me ? Visibility.Collapsed : Visibility.Visible;
+        bool set = NavSet.IsChecked == true, me = NavMe.IsChecked == true; SetView.Visibility = set ? Visibility.Visible : Visibility.Collapsed; MeView.Visibility = me ? Visibility.Visible : Visibility.Collapsed; LibraryView.Visibility = set || me || MontOn ? Visibility.Collapsed : Visibility.Visible; if (MontOn) { MontView.Visibility = Visibility.Visible; MontView.Enter(all); } else if (MontView.Visibility == Visibility.Visible) { MontView.Leave(); MontView.Visibility = Visibility.Collapsed; }
         if (me) MeView.Refresh(all); else MeView.Cancel_Click(this, new());
     }
+    bool MontOn => NavMont.IsChecked == true;
+    void MontCount() => Look.SetCount(NavMont, Montage.Busy ? "…" : Montage.Pieces.Count > 0 ? $"{Montage.Pieces.Count}" : "");
+    void ToMontage(IEnumerable<MediaItem> items) { int n = MontView.AddClips(items); if (n > 0) Toast.Show(new(true, "Добавлено в монтаж", Stats.Plural(n, "клип", "клипа", "клипов") + $", всего кусков {Montage.Pieces.Count}", null)); }
+    void Mont_Click(object o, RoutedEventArgs e) => ToMontage(Many(o));
+    void PMont_Click(object o, RoutedEventArgs e) { if (open != null) ToMontage([open]); }
     void Home_Enter(object o, MouseEventArgs e) => LogoArt.Bloom();
     void Home_Click(object o, RoutedEventArgs e)
     {
@@ -123,11 +129,11 @@ public partial class MainWindow : Window
         int v = ++version; var folder = s.Folder; List<MediaItem> r;
         try { r = await Task.Run(() => Library.Load(folder)); } catch (Exception e) { Log.Write("Библиотека: " + e.Message); r = []; }
         if (v != version) return;
-        all = r; Stats.Seed(all); Sidebar(); if (open == null) Filter(); Disk(folder); if (NavMe.IsChecked == true && open == null) MeView.Refresh(all);
+        all = r; Stats.Seed(all); Sidebar(); if (open == null) Filter(); Disk(folder); if (MontOn && open == null && IsVisible) MontView.Refresh(all); if (NavMe.IsChecked == true && open == null) MeView.Refresh(all);
     }
     void Sidebar()
     {
-        Look.SetCount(NavClips, $"{all.Count(i => i.IsClip)}"); Look.SetCount(NavShots, $"{all.Count(i => !i.IsClip)}"); Look.SetCount(NavFav, $"{all.Count(i => i.Fav)}");
+        Look.SetCount(NavClips, $"{all.Count(i => i.IsClip)}"); Look.SetCount(NavShots, $"{all.Count(i => !i.IsClip)}"); Look.SetCount(NavFav, $"{all.Count(i => i.Fav)}"); MontCount();
         AlbumsList.Children.Clear(); var alive = all.Select(i => i.Key).ToHashSet();
         foreach (var a in Albums.List())
         {
@@ -258,7 +264,7 @@ public partial class MainWindow : Window
     Action<string>? answer; Album? editing;
     void Ask(string title, string text, string? value, string ok, Album? edit, Action<string> done)
     {
-        answer = done; editing = edit; DTitle.Text = title; DText.Text = text; DText.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed; DOk.Content = ok; DError.Text = ""; if (ok.StartsWith("Удалить")) { DOk.Background = new SolidColorBrush(Color.FromRgb(0xDC, 0x26, 0x26)); DOk.BorderBrush = Brushes.Transparent; } else { DOk.ClearValue(BackgroundProperty); DOk.ClearValue(BorderBrushProperty); }
+        answer = done; editing = edit; DTitle.Text = title; DText.Text = text; DText.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed; DOk.Content = ok; DError.Text = ""; if (ok.StartsWith("Удалить") || ok == "Очистить") { DOk.Background = new SolidColorBrush(Color.FromRgb(0xDC, 0x26, 0x26)); DOk.BorderBrush = Brushes.Transparent; } else { DOk.ClearValue(BackgroundProperty); DOk.ClearValue(BorderBrushProperty); }
         DInput.Visibility = DError.Visibility = value != null ? Visibility.Visible : Visibility.Collapsed; DInput.Text = value ?? ""; DOk.IsEnabled = value == null || value.Length > 0;
         Dialog.Visibility = Visibility.Visible; if (value != null) { DInput.Focus(); DInput.SelectAll(); } else DOk.Focus();
     }
@@ -287,11 +293,11 @@ public partial class MainWindow : Window
             System.Windows.Automation.AutomationProperties.SetName(f, f.Caption); f.Changed += TracksChanged; Faders.Children.Add(f); r.Add(new(k, l[k], f, usual));
         }
         // по одному: при быстром листании звук прошлого клипа не должен открыться позже нового
-        await opening.WaitAsync(); int hr = -1; try { if (open == i) hr = await Task.Run(() => Engine.EnginePlayerOpen(i.Path)); if (open != i) { if (hr >= 0) Engine.EnginePlayerClose(); return; } } finally { opening.Release(); }
+        await Opening.WaitAsync(); int hr = -1; try { if (open == i) hr = await Task.Run(() => Engine.EnginePlayerOpen(i.Path)); if (open != i) { if (hr >= 0) Engine.EnginePlayerClose(); return; } } finally { Opening.Release(); }
         if (hr < 0) { Faders.Children.Clear(); Log.Write($"Звук клипа не открылся: 0x{hr:X8}"); return; }
         tracks = r; ShowMixer(); TracksChanged();   // звук сам пойдёт следом за видео
     }
-    readonly System.Threading.SemaphoreSlim opening = new(1, 1);
+    internal static readonly System.Threading.SemaphoreSlim Opening = new(1, 1);
     void ShowMixer()
     {
         MixerBox.Visibility = Multi && mixer ? Visibility.Visible : Visibility.Collapsed; MixBtn.IsEnabled = MixBtn2.IsEnabled = Multi;
@@ -321,8 +327,8 @@ public partial class MainWindow : Window
     {
         Cards.UnselectAll(); clock.Stop(); Engine.EnginePlayerClose(); tracks = []; Faders.Children.Clear(); ShowMixer(); Photo.Source = null;   // от прошлого клипа ничего не остаётся
         int at = view.IndexOf(i); PrevBtn.IsEnabled = at > 0; NextBtn.IsEnabled = at >= 0 && at < view.Count - 1;
-        open = i; EndTrim(); PTrim.Visibility = i.IsClip ? Visibility.Visible : Visibility.Collapsed; PTitle.Text = i.Heading; PInfo.Text = $"{i.Day?.Title ?? i.Date.ToString("d MMMM")}, {(i.Title.Length > 0 ? i.Game + "  ·  " : "")}{i.Info}" + (view.Count > 1 && at >= 0 ? $"  ·  {at + 1} из {view.Count}" : ""); Star(i); PlayFail.Visibility = Visibility.Collapsed;
-        LibraryView.Visibility = MeView.Visibility = Visibility.Collapsed; PlayerView.Visibility = Visibility.Visible; Controls.Visibility = Video.Visibility = i.IsClip ? Visibility.Visible : Visibility.Collapsed; Photo.Visibility = i.IsClip ? Visibility.Collapsed : Visibility.Visible;
+        open = i; EndTrim(); PMont.Visibility = PTrim.Visibility = i.IsClip ? Visibility.Visible : Visibility.Collapsed; PTitle.Text = i.Heading; PInfo.Text = $"{i.Day?.Title ?? i.Date.ToString("d MMMM")}, {(i.Title.Length > 0 ? i.Game + "  ·  " : "")}{i.Info}" + (view.Count > 1 && at >= 0 ? $"  ·  {at + 1} из {view.Count}" : ""); Star(i); PlayFail.Visibility = Visibility.Collapsed;
+        LibraryView.Visibility = MeView.Visibility = MontView.Visibility = Visibility.Collapsed; PlayerView.Visibility = Visibility.Visible; Controls.Visibility = Video.Visibility = i.IsClip ? Visibility.Visible : Visibility.Collapsed; Photo.Visibility = i.IsClip ? Visibility.Collapsed : Visibility.Visible;
         Controls.Margin = new(0, i.Marks.Count > 0 ? 30 : 14, 0, 0); SeekMarks.Set(i.Marks, Math.Max(1, i.Ms / 1000.0)); TrimMarks.Set(i.Marks, Math.Max(1, i.Ms / 1000.0));
         if (i.IsClip) { Seek.Value = 0; Seek.Maximum = Math.Max(1, i.Ms / 1000.0); Video.Open(i.Path, true); Playing(true); clock.Start(); PlayBtn.Focus(); _ = LoadTracks(i); }
         else Photo.Source = Library.Thumb(i.Path, 0);
@@ -404,6 +410,12 @@ public partial class MainWindow : Window
         CloseItem(); OpenItem(view.First(i => i.Tracks?.Length > 2)); await Task.Delay(2500); string Now() => $"микшер {MixerBox.Visibility}, жёлтое {MixWarn.Visibility}/{TrimWarn.Visibility}, высота ручки {(tracks.Count > 0 ? tracks[0].Fader.ActualHeight : 0):0}, «{MixWarnText.Text}»";
         Log.Write("тест: открыл: " + Now()); if (trim) { StartTrim(); await Task.Delay(800); } Mix_Click(this, new()); await Task.Delay(300); Log.Write("тест: микшер: " + Now()); tracks[0].Fader.Value = .5; TracksChanged(); await Task.Delay(200); Log.Write("тест: тише: " + Now()); tracks[^1].Fader.Toggle(); await Task.Delay(200); Log.Write("тест: выключил: " + Now());
         MixReset_Click(this, new()); await Task.Delay(200); Log.Write("тест: вернул: " + Now()); tracks[0].Fader.Toggle(); await Task.Delay(1500); Next(1); await Task.Delay(2500); Log.Write("тест: следующий клип: " + Now()); if (trim) { Mix_Click(this, new()); await Task.Delay(200); Log.Write("тест: обрезка, микшер закрыт: " + Now()); } else { CloseItem(); OpenItem(view[0]); await Task.Delay(2000); Log.Write("тест: открыл заново: " + Now()); CloseItem(); OpenItem(view.First(i => i.Tracks?.Length > 2)); await Task.Delay(2000); Mix_Click(this, new()); tracks[0].Fader.Toggle(); } Log.Write("тест: готово");
+    }
+    public async void TestMontage(string shot)
+    {
+        CloseItem(); NavMont.IsChecked = true; await Task.Delay(500);
+        async Task Snap(string n) { await Task.Delay(500); var v = (FrameworkElement)Content; var r = new System.Windows.Media.Imaging.RenderTargetBitmap((int)ActualWidth, (int)ActualHeight, 96, 96, PixelFormats.Pbgra32); var bg = new DrawingVisual(); using (var d = bg.RenderOpen()) d.DrawRectangle(Background, null, new Rect(0, 0, ActualWidth, ActualHeight)); r.Render(bg); r.Render(v); var e = new System.Windows.Media.Imaging.PngBitmapEncoder(); e.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(r)); using var o = File.Create($"{shot}.{n}.png"); e.Save(o); }
+        try { await MontView.Test(Environment.GetEnvironmentVariable("SAKURACLIP_FILES") ?? "", Snap, () => { Log.Write($"тест: вопрос «{DTitle.Text}» {DText.Text}"); DOk_Click(this, new()); }); } catch (Exception e) { Log.Write("тест: сбой " + e + "\nтест: готово"); }
     }
     public void TestShots() { CloseItem(); NavShots.IsChecked = true; }
     public async void TestMix()
@@ -521,6 +533,7 @@ public partial class MainWindow : Window
     {
         if (Crop.Visibility == Visibility.Visible) { if (e.Key == Key.Escape) { Crop.Close(); e.Handled = true; } else if (e.Key == Key.Enter) { Crop.Accept(); e.Handled = true; } return; }
         if (Dialog.Visibility == Visibility.Visible) { if (e.Key == Key.Escape) { DCancel_Click(o, e); e.Handled = true; } else if (e.Key == Key.Enter && DOk.IsEnabled) { DOk_Click(o, e); e.Handled = true; } return; }
+        if (open == null && MontOn) { if (MontView.Key(e)) e.Handled = true; return; }
         if (open == null || (Keyboard.FocusedElement is Fader && e.Key is (Key.Up or Key.Down))) return;
         switch (e.Key) { case Key.Escape: if (trimming) { if (!saving) EndTrim(); } else CloseItem(); break; case Key.Left when trimming: Step(-1); break; case Key.Right when trimming: Step(1); break; case Key.Space: Toggle(); break; case Key.Left when open.IsClip: Step(-5); break; case Key.Right when open.IsClip: Step(5); break; case Key.Up or Key.Left: Next(-1); break; case Key.Down or Key.Right: Next(1); break; default: return; }
         e.Handled = true;

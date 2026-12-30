@@ -51,6 +51,10 @@ static class Engine
     [DllImport(Dll)] public static extern int EngineVideoState(out long pos, out int ended, out int serial, out int w, out int h);
     [DllImport(Dll)] public static extern int EngineVideoFrame(IntPtr dst, int stride, int w, int h);
     [DllImport(Dll)] public static extern int EngineLook([Out] byte[] px, int cb, float x, float y, float w, float h);
+    [DllImport(Dll, CharSet = CharSet.Unicode)] public static extern int EngineMontage([In] MontagePiece[] pieces, int n, ref MontageConfig cfg, string dst, string thumb);
+    [DllImport(Dll)] public static extern int EngineMontageState(out long done, out long total, out int piece);
+    [DllImport(Dll)] public static extern int EngineMontageCancel();
+    [DllImport(Dll, CharSet = CharSet.Unicode)] public static extern int EngineProbe(string path, int image, string? jpg, out int w, out int h, out long dur, out int audio);
     [DllImport(Dll)] public static extern int EngineGame(uint pid);
     [DllImport(Dll)] public static extern int EngineSwap(IntPtr monitor);
     [DllImport(Dll)] public static extern int EngineGetStats(out EngineStats stats);

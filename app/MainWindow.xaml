@@ -24,6 +24,7 @@
           <RadioButton x:Name="NavClips" Style="{StaticResource Nav}" Content="Клипы" c:Look.Icon="{StaticResource IGrid}" IsChecked="True" Checked="Nav_Checked" />
           <RadioButton x:Name="NavShots" Style="{StaticResource Nav}" Content="Скриншоты" c:Look.Icon="{StaticResource ICamera}" Checked="Nav_Checked" />
           <RadioButton x:Name="NavFav" Style="{StaticResource Nav}" Content="Избранное" c:Look.Icon="{StaticResource IStar}" Checked="Nav_Checked" />
+          <RadioButton x:Name="NavMont" Style="{StaticResource Nav}" Content="Монтаж" c:Look.Icon="{StaticResource IScissors}" Checked="Nav_Checked" />
           <DockPanel Margin="10,18,4,4"><Button DockPanel.Dock="Right" Style="{StaticResource Ghost}" Click="NewAlbum_Click" ToolTip="Новый альбом" AutomationProperties.Name="Новый альбом"><Viewbox Width="16" Height="16"><Path Style="{StaticResource Icon}" Data="{StaticResource IPlus}" /></Viewbox></Button><TextBlock x:Name="AlbumsTitle" Text="Альбомы" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Faint}" VerticalAlignment="Center" /></DockPanel>
           <StackPanel x:Name="AlbumsList" />
           <TextBlock x:Name="GamesTitle" Text="Игры" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Faint}" Margin="10,18,0,8" />
@@ -88,6 +89,7 @@
                 <Border BorderBrush="#1A94A3B8" BorderThickness="0,1,0,0" Padding="8,5"><DockPanel LastChildFill="False">
                   <Button Style="{StaticResource Ghost}" Click="Fav_Click" AutomationProperties.Name="Отметить клип" ToolTip="Избранное"><Viewbox Width="17" Height="17"><Path x:Name="StarIcon" Style="{StaticResource Icon}" Data="{StaticResource IStar}" /></Viewbox></Button>
                   <Button Style="{StaticResource Ghost}" Click="Album_Click" AutomationProperties.Name="Добавить клип в альбом" ToolTip="Добавить в альбом"><Viewbox Width="17" Height="17"><Path Style="{StaticResource Icon}" Data="{StaticResource IAlbum}" /></Viewbox></Button>
+                  <Button x:Name="ToMont" Style="{StaticResource Ghost}" Click="Mont_Click" AutomationProperties.Name="Добавить клип в монтаж" ToolTip="Добавить в монтаж"><Viewbox Width="17" Height="17"><Path Style="{StaticResource Icon}" Data="{StaticResource IScissors}" /></Viewbox></Button>
                   <Button DockPanel.Dock="Right" Style="{StaticResource Ghost}" Click="Delete_Click" AutomationProperties.Name="Удалить клип" ToolTip="Удалить в корзину"><Viewbox Width="17" Height="17"><Path Style="{StaticResource Icon}" Data="{StaticResource ITrash}" /></Viewbox></Button>
                   <Button DockPanel.Dock="Right" Style="{StaticResource Ghost}" Click="Reveal_Click" AutomationProperties.Name="Показать клип в папке" ToolTip="Показать в папке"><Viewbox Width="17" Height="17"><Path Style="{StaticResource Icon}" Data="{StaticResource IFolder}" /></Viewbox></Button>
                   <Button DockPanel.Dock="Right" Style="{StaticResource Ghost}" Click="Copy_Click" AutomationProperties.Name="Копировать файл" ToolTip="Скопировать файл, чтобы вставить в чат"><Viewbox Width="17" Height="17"><Path Style="{StaticResource Icon}" Data="{StaticResource ICopy}" /></Viewbox></Button>
@@ -99,7 +101,7 @@
               <Trigger SourceName="Card" Property="IsMouseOver" Value="True"><Setter TargetName="Card" Property="BorderBrush" Value="#803B5BFD" /></Trigger>
               <Trigger SourceName="ThumbArea" Property="IsMouseOver" Value="True"><Setter TargetName="Shade" Property="Opacity" Value="1" /><Setter TargetName="Play" Property="Opacity" Value="1" /></Trigger>
               <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True"><Setter TargetName="Card" Property="BorderBrush" Value="{StaticResource Accent}" /></DataTrigger>
-              <DataTrigger Binding="{Binding IsClip}" Value="False"><Setter TargetName="Play" Property="Visibility" Value="Collapsed" /></DataTrigger>
+              <DataTrigger Binding="{Binding IsClip}" Value="False"><Setter TargetName="ToMont" Property="Visibility" Value="Collapsed" /><Setter TargetName="Play" Property="Visibility" Value="Collapsed" /></DataTrigger>
             </DataTemplate.Triggers></DataTemplate></ListBox.ItemTemplate>
         </ListBox>
         <StackPanel x:Name="Empty" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="430" Margin="0,0,0,60" Visibility="Collapsed" IsHitTestVisible="False"><Image Source="{StaticResource Logo}" Width="92" Height="92" Opacity="0.75" /><TextBlock x:Name="EmptyTitle" FontFamily="{StaticResource Brand}" FontWeight="SemiBold" FontSize="18" Foreground="{StaticResource Strong}" TextAlignment="Center" Margin="0,18,0,8" TextWrapping="Wrap" /><TextBlock x:Name="EmptyText" Foreground="{StaticResource Muted}" TextAlignment="Center" TextWrapping="Wrap" LineHeight="21" /></StackPanel>
@@ -114,6 +116,7 @@
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
           <Button x:Name="PFav" Style="{StaticResource Act}" Click="PFav_Click" AutomationProperties.Name="Избранное"><Viewbox Width="18" Height="18"><Path x:Name="PFavIcon" Style="{StaticResource Icon}" Data="{StaticResource IStar}" /></Viewbox></Button>
           <Button x:Name="PAlbum" Style="{StaticResource Act}" Click="PAlbum_Click" ToolTip="Добавить в альбом" AutomationProperties.Name="В альбом"><Viewbox Width="18" Height="18"><Path Style="{StaticResource Icon}" Data="{StaticResource IAlbum}" /></Viewbox></Button>
+          <Button x:Name="PMont" Style="{StaticResource Act}" Click="PMont_Click" ToolTip="Добавить в монтаж" AutomationProperties.Name="В монтаж"><Viewbox Width="18" Height="18"><Path Style="{StaticResource Icon}" Data="{StaticResource IScissors}" /></Viewbox></Button>
           <Border Width="1" Height="22" Background="{StaticResource LineStrong}" Margin="14,0,8,0" />
           <Button Style="{StaticResource Act}" Click="PCopy_Click" ToolTip="Скопировать файл, чтобы вставить в чат" AutomationProperties.Name="Копировать"><Viewbox Width="18" Height="18"><Path Style="{StaticResource Icon}" Data="{StaticResource ICopy}" /></Viewbox></Button>
           <Button Style="{StaticResource Act}" Click="PReveal_Click" ToolTip="Показать в папке" AutomationProperties.Name="Показать в папке"><Viewbox Width="18" Height="18"><Path Style="{StaticResource Icon}" Data="{StaticResource IFolder}" /></Viewbox></Button>
@@ -148,6 +151,7 @@
 
     <c:SettingsView x:Name="SetView" Grid.Column="1" Margin="24,72,6,0" Visibility="Collapsed" />
 
+    <c:MontageView x:Name="MontView" Grid.Column="1" Margin="24,72,6,0" Visibility="Collapsed" />
     <c:ProfileView x:Name="MeView" Grid.Column="1" Margin="24,72,6,0" Visibility="Collapsed" />
     <c:Cropper x:Name="Crop" Grid.ColumnSpan="2" Panel.ZIndex="8" />
 
