@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -88,6 +89,21 @@ static class Win32
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int cb);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT v, int cb);
     // Видимые границы окна: именно эту область отдаёт захват
+    [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
+    // Игра заняла экран целиком в полноэкранном режиме: поверх неё обычные окна могут быть не видны
+    public static bool FullScreenGame => SHQueryUserNotificationState(out int s) == 0 && s == 3;
+    [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int Size; public RECT Screen, Work; public int Flags; }
+    [DllImport("user32.dll")] static extern bool GetMonitorInfoW(IntPtr m, ref MONITORINFO i);
+    [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+    delegate bool MonitorProc(IntPtr m, IntPtr dc, IntPtr r, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, MonitorProc p, IntPtr l);
+    // Экраны в их нынешнем разрешении: Windows Forms и WPF узнают о смене режима с опозданием
+    public static List<(IntPtr Handle, RECT Screen, RECT Work)> Monitors()
+    {
+        var r = new List<(IntPtr, RECT, RECT)>(); EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (m, _, _, _) => { var i = new MONITORINFO { Size = Marshal.SizeOf<MONITORINFO>() }; if (GetMonitorInfoW(m, ref i)) r.Add((m, i.Screen, i.Work)); return true; }, IntPtr.Zero); return r;
+    }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int c, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettingsW(string device, int mode, byte[] dm);
     // Обычное разрешение экрана: игра может на время включить другое
     public static (int W, int H)? NativeSize(string device)
