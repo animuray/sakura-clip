@@ -130,6 +130,19 @@ static class Win32
         finally { CloseHandle(h); }
     }
 
+    // Окна, которым нельзя становиться активными. Windows спрашивает перед каждой активацией в этом потоке, ответ 1 запрещает её
+    delegate IntPtr HookProc(int code, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookExW(int id, HookProc p, IntPtr module, uint thread);
+    [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr w, IntPtr l);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    static readonly HashSet<IntPtr> passive = []; static IntPtr cbt;
+    static readonly HookProc guard = (code, w, l) => code is 5 or 9 && passive.Contains(w) ? 1 : CallNextHookEx(cbt, code, w, l);   // HCBT_ACTIVATE, HCBT_SETFOCUS
+    public static void NeverActivate(IntPtr h, bool on = true)
+    {
+        if (on) passive.Add(h); else passive.Remove(h);
+        if (cbt == IntPtr.Zero && (cbt = SetWindowsHookExW(5, guard, IntPtr.Zero, GetCurrentThreadId())) == IntPtr.Zero) Log.Write("Запрет активации уведомлений не включился: " + Marshal.GetLastWin32Error());
+    }
+
     [StructLayout(LayoutKind.Sequential)] public struct RAWINPUTDEVICE { public ushort UsagePage, Usage; public uint Flags; public IntPtr Target; }
     [StructLayout(LayoutKind.Sequential)] public struct RAWKEYBOARD { public uint Type, Size; public IntPtr Device, WParam; public ushort MakeCode, Flags, Reserved, VKey; public uint Message, Extra; }
     [DllImport("user32.dll", SetLastError = true)] public static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] d, uint n, uint cb);

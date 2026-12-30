@@ -53,7 +53,7 @@
         </c:Tiles></StackPanel>
         <StackPanel x:Name="SApp" Style="{StaticResource Sec}" Tag="Программа" c:Look.Icon="{StaticResource IApp}"><TextBlock x:Name="AppNote" Style="{StaticResource SecNote}" /><c:Tiles>
           <c:SettingCard Title="Запускать вместе с Windows" Note="Без окна, сразу возле часов" Side="True" Icon="{StaticResource IPower}" Tint="{StaticResource TApp}"><CheckBox x:Name="Auto" /></c:SettingCard>
-          <c:SettingCard Title="Уведомления" Note="В углу экрана, в запись не попадают. В полноэкранной игре могут появиться на втором мониторе" Side="True" Icon="{StaticResource IBell}" Tint="{StaticResource TApp}"><CheckBox x:Name="Notes" /></c:SettingCard>
+          <c:SettingCard Title="Уведомления" Note="В запись не попадают. Если игра на полный экран, видны только на втором мониторе" Side="True" Icon="{StaticResource IBell}" Tint="{StaticResource TApp}"><CheckBox x:Name="Notes" /></c:SettingCard>
           <c:SettingCard Title="Сигнал при сохранении" Note="Короткий тихий звук" Side="True" Icon="{StaticResource IMusic}" Tint="{StaticResource TApp}"><CheckBox x:Name="Snd" /></c:SettingCard>
         </c:Tiles></StackPanel>
       </Grid></ScrollViewer>
